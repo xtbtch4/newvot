@@ -1,0 +1,516 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.model.AppSettings
+import com.example.data.model.VotLanguage
+import com.example.ui.theme.NewTubeCrimson
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.ObsidianCard
+import com.example.ui.theme.ObsidianOutline
+import com.example.ui.theme.StatusError
+import com.example.ui.theme.StatusSuccess
+import com.example.ui.theme.VotCyan
+import com.example.ui.theme.VotCyanContainer
+
+@Composable
+fun SettingsScreen(
+    currentSettings: AppSettings,
+    historyCount: Int,
+    onSave: (AppSettings) -> Unit,
+    onClearHistory: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var sourceLang by remember(currentSettings) { mutableStateOf(currentSettings.defaultSourceLang) }
+    var targetLang by remember(currentSettings) { mutableStateOf(currentSettings.defaultTargetLang) }
+    var autoTranslate by remember(currentSettings) { mutableStateOf(currentSettings.autoTranslate) }
+    var liveVoice by remember(currentSettings) { mutableStateOf(currentSettings.liveVoice) }
+    var smartDucking by remember(currentSettings) { mutableStateOf(currentSettings.smartDucking) }
+    var duckingLevel by remember(currentSettings) { mutableFloatStateOf(currentSettings.duckingLevel) }
+    var workerBaseUrl by remember(currentSettings) { mutableStateOf(currentSettings.workerBaseUrl) }
+    var oauthToken by remember(currentSettings) { mutableStateOf(currentSettings.yandexOAuthToken) }
+    var customHmacKey by remember(currentSettings) { mutableStateOf(currentSettings.customHmacKey) }
+    var componentVersion by remember(currentSettings) { mutableStateOf(currentSettings.componentVersion) }
+    var searchInstanceUrl by remember(currentSettings) { mutableStateOf(currentSettings.searchInstanceUrl) }
+
+    var savedBanner by remember { mutableStateOf(false) }
+    var clearedBanner by remember { mutableStateOf(false) }
+
+    LaunchedEffect(savedBanner) {
+        if (savedBanner) {
+            kotlinx.coroutines.delay(2500)
+            savedBanner = false
+        }
+    }
+
+    LaunchedEffect(clearedBanner) {
+        if (clearedBanner) {
+            kotlinx.coroutines.delay(2500)
+            clearedBanner = false
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianBg)
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 680.dp)
+                .align(Alignment.TopCenter),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item {
+                Text(
+                    text = stringResource(R.string.settings_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            // Translation section
+            item {
+                SettingsSectionCard(
+                    icon = Icons.Rounded.Translate,
+                    title = stringResource(R.string.settings_section_translation)
+                ) {
+                    Text(
+                        text = stringResource(R.string.player_target_lang),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VotLanguage.targetOptions.forEach { lang ->
+                            FilterChip(
+                                selected = targetLang == lang.code,
+                                onClick = { targetLang = lang.code },
+                                label = { Text(lang.labelRu) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = VotCyanContainer,
+                                    selectedLabelColor = VotCyan
+                                )
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = stringResource(R.string.settings_auto_translate),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_auto_translate_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoTranslate,
+                            onCheckedChange = { autoTranslate = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = ObsidianBg,
+                                checkedTrackColor = VotCyan
+                            )
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = stringResource(R.string.player_live_voice),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_oauth_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = liveVoice,
+                            onCheckedChange = { liveVoice = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = NewTubeCrimson
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Audio section
+            item {
+                SettingsSectionCard(
+                    icon = Icons.Rounded.Tune,
+                    title = stringResource(R.string.settings_section_audio)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.player_ducking_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Switch(
+                            checked = smartDucking,
+                            onCheckedChange = { smartDucking = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = ObsidianBg,
+                                checkedTrackColor = VotCyan
+                            )
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_duck_level),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${(duckingLevel * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VotCyan
+                            )
+                        }
+                        Slider(
+                            value = duckingLevel,
+                            onValueChange = { duckingLevel = it },
+                            valueRange = 0f..0.6f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = VotCyan,
+                                activeTrackColor = VotCyan,
+                                inactiveTrackColor = ObsidianOutline
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Connection section
+            item {
+                SettingsSectionCard(
+                    icon = Icons.Rounded.Dns,
+                    title = stringResource(R.string.settings_section_connection)
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_worker_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = workerBaseUrl,
+                        onValueChange = { workerBaseUrl = it },
+                        label = { Text(stringResource(R.string.settings_worker_url)) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_worker_url_input"),
+                        shape = MaterialTheme.shapes.small,
+                        colors = textFieldColors()
+                    )
+
+                    OutlinedTextField(
+                        value = customHmacKey,
+                        onValueChange = { customHmacKey = it },
+                        label = { Text("HMAC-ключ Yandex VOT (для прямого API)") },
+                        placeholder = { Text("Оставьте пустым для Worker proxy") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Key, contentDescription = null, tint = VotCyan)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_hmac_input"),
+                        shape = MaterialTheme.shapes.small,
+                        colors = textFieldColors()
+                    )
+
+                    OutlinedTextField(
+                        value = componentVersion,
+                        onValueChange = { componentVersion = it },
+                        label = { Text("Версия компонента YaBrowser") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small,
+                        colors = textFieldColors()
+                    )
+
+                    OutlinedTextField(
+                        value = oauthToken,
+                        onValueChange = { oauthToken = it },
+                        label = { Text(stringResource(R.string.settings_oauth_token)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_oauth_input"),
+                        shape = MaterialTheme.shapes.small,
+                        colors = textFieldColors()
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            workerBaseUrl = AppSettings.DEFAULT_VOT_BASE_URL
+                            customHmacKey = AppSettings.DEFAULT_HMAC_KEY
+                            componentVersion = AppSettings.DEFAULT_COMPONENT_VERSION
+                            searchInstanceUrl = AppSettings.DEFAULT_SEARCH_INSTANCE
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, ObsidianOutline),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.settings_reset_defaults))
+                    }
+                }
+            }
+
+            // Search instance section
+            item {
+                SettingsSectionCard(
+                    icon = Icons.Rounded.Search,
+                    title = stringResource(R.string.settings_section_search)
+                ) {
+                    OutlinedTextField(
+                        value = searchInstanceUrl,
+                        onValueChange = { searchInstanceUrl = it },
+                        label = { Text(stringResource(R.string.settings_search_instance)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small,
+                        colors = textFieldColors()
+                    )
+                }
+            }
+
+            // Save button
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            onSave(
+                                currentSettings.copy(
+                                    defaultSourceLang = sourceLang,
+                                    defaultTargetLang = targetLang,
+                                    autoTranslate = autoTranslate,
+                                    liveVoice = liveVoice,
+                                    smartDucking = smartDucking,
+                                    duckingLevel = duckingLevel,
+                                    workerBaseUrl = workerBaseUrl.trim()
+                                        .ifBlank { AppSettings.DEFAULT_VOT_BASE_URL },
+                                    yandexOAuthToken = oauthToken.trim(),
+                                    customHmacKey = customHmacKey.trim(),
+                                    componentVersion = componentVersion.trim()
+                                        .ifBlank { AppSettings.DEFAULT_COMPONENT_VERSION },
+                                    searchInstanceUrl = searchInstanceUrl.trim()
+                                        .ifBlank { AppSettings.DEFAULT_SEARCH_INSTANCE }
+                                )
+                            )
+                            savedBanner = true
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VotCyan,
+                            contentColor = ObsidianBg
+                        ),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("save_settings_button")
+                    ) {
+                        Icon(Icons.Rounded.Save, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.settings_save), style = MaterialTheme.typography.labelLarge)
+                    }
+
+                    if (savedBanner) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = StatusSuccess,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_saved),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = StatusSuccess
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Data section
+            item {
+                SettingsSectionCard(
+                    icon = Icons.Rounded.DeleteOutline,
+                    title = stringResource(R.string.settings_section_data)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onClearHistory()
+                            clearedBanner = true
+                        },
+                        enabled = historyCount > 0,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, StatusError.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("clear_history_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            tint = if (historyCount > 0) StatusError else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "${stringResource(R.string.settings_clear_history)} ($historyCount)",
+                            color = if (historyCount > 0) StatusError else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (clearedBanner) {
+                        Text(
+                            text = stringResource(R.string.settings_history_cleared),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusSuccess
+                        )
+                    }
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(16.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    icon: ImageVector,
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = ObsidianCard,
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, ObsidianOutline)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = VotCyan,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun textFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = VotCyan,
+    unfocusedBorderColor = ObsidianOutline,
+    focusedLabelColor = VotCyan,
+    cursorColor = VotCyan
+)
