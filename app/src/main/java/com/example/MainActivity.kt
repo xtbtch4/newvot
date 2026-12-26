@@ -88,6 +88,7 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
     val isOpeningUrl by viewModel.isOpeningUrl.collectAsStateWithLifecycle()
     val votState by viewModel.votState.collectAsStateWithLifecycle()
     val audioMix by viewModel.audioMix.collectAsStateWithLifecycle()
+    val effectiveOriginalVolume by viewModel.effectiveOriginalVolume.collectAsStateWithLifecycle()
     val sourceLang by viewModel.sourceLang.collectAsStateWithLifecycle()
     val targetLang by viewModel.targetLang.collectAsStateWithLifecycle()
     val liveVoice by viewModel.liveVoiceEnabled.collectAsStateWithLifecycle()
@@ -229,7 +230,7 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                                 video = screen.video,
                                 votState = votState,
                                 audioMix = audioMix,
-                                effectiveOriginalVolume = viewModel.computeEffectiveOriginalVolume(),
+                                effectiveOriginalVolume = effectiveOriginalVolume,
                                 sourceLang = sourceLang,
                                 targetLang = targetLang,
                                 liveVoiceEnabled = liveVoice,

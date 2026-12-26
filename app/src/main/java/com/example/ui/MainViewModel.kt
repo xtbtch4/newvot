@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -299,16 +300,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _embedErrorCode.value = code
     }
 
-    fun computeEffectiveOriginalVolume(): Float {
-        val mix = _audioMix.value
-        val votActive = _votState.value is VotState.Ready && mix.votEnabled
-        if (!votActive) return 1.0f
-        return if (mix.smartDucking) {
+    val effectiveOriginalVolume: StateFlow<Float> = combine(_audioMix, _votState) { mix, state ->
+        val votActive = state is VotState.Ready && mix.votEnabled
+        if (votActive && mix.smartDucking) {
             minOf(mix.originalVolume, mix.duckingLevel)
         } else {
             mix.originalVolume
         }
-    }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = 1.0f
+    )
 
     fun setOriginalVolume(value: Float) {
         _audioMix.update { it.copy(originalVolume = value.coerceIn(0f, 1f)) }

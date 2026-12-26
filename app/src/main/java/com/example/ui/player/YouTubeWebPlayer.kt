@@ -26,25 +26,75 @@ class YouTubePlayerController {
     internal var webView: WebView? = null
 
     fun setVolume(volumeFraction: Float) {
-        val pct = (volumeFraction.coerceIn(0f, 1f) * 100f).roundToInt()
-        eval("if(window.ntPlayer && ntPlayer.setVolume){ntPlayer.setVolume($pct);}")
+        val clamped = volumeFraction.coerceIn(0f, 1f)
+        val pct = (clamped * 100f).roundToInt()
+        val muted = clamped <= 0.005f
+        eval(
+            """
+            (function(){
+              window.__ntTargetVol = $clamped;
+              window.__ntTargetMuted = $muted;
+              if (window.__ntApplyVolume) { window.__ntApplyVolume(); }
+              try {
+                if (window.ntPlayer) {
+                  if ($muted && window.ntPlayer.mute) { window.ntPlayer.mute(); }
+                  else if (window.ntPlayer.unMute) { window.ntPlayer.unMute(); }
+                  if (window.ntPlayer.setVolume) { window.ntPlayer.setVolume($pct); }
+                }
+              } catch(e) {}
+            })();
+            """.trimIndent()
+        )
     }
 
     fun setPlaybackRate(rate: Float) {
         val clamped = rate.coerceIn(0.5f, 2.0f)
-        eval("if(window.ntPlayer && ntPlayer.setPlaybackRate){ntPlayer.setPlaybackRate($clamped);}")
+        eval(
+            """
+            (function(){
+              window.__ntTargetRate = $clamped;
+              if (window.__ntApplyRate) { window.__ntApplyRate(); }
+              try {
+                if (window.ntPlayer && window.ntPlayer.setPlaybackRate) {
+                  window.ntPlayer.setPlaybackRate($clamped);
+                }
+              } catch(e) {}
+            })();
+            """.trimIndent()
+        )
     }
 
     fun pause() {
-        eval("if(window.ntPlayer && ntPlayer.pauseVideo){ntPlayer.pauseVideo();}")
+        eval(
+            """
+            (function(){
+              try { if (window.ntPlayer && window.ntPlayer.pauseVideo) window.ntPlayer.pauseVideo(); } catch(e) {}
+              try { var v = document.querySelector('video'); if (v) v.pause(); } catch(e) {}
+            })();
+            """.trimIndent()
+        )
     }
 
     fun play() {
-        eval("if(window.ntPlayer && ntPlayer.playVideo){ntPlayer.playVideo();}")
+        eval(
+            """
+            (function(){
+              try { if (window.ntPlayer && window.ntPlayer.playVideo) window.ntPlayer.playVideo(); } catch(e) {}
+              try { var v = document.querySelector('video'); if (v) v.play(); } catch(e) {}
+            })();
+            """.trimIndent()
+        )
     }
 
     fun seekTo(seconds: Double) {
-        eval("if(window.ntPlayer && ntPlayer.seekTo){ntPlayer.seekTo($seconds, true);}")
+        eval(
+            """
+            (function(){
+              try { if (window.ntPlayer && window.ntPlayer.seekTo) window.ntPlayer.seekTo($seconds, true); } catch(e) {}
+              try { var v = document.querySelector('video'); if (v) v.currentTime = $seconds; } catch(e) {}
+            })();
+            """.trimIndent()
+        )
     }
 
     private fun eval(js: String) {
@@ -67,10 +117,15 @@ fun YouTubeWebPlayer(
     val latestTimeUpdate by rememberUpdatedState(onTimeUpdate)
     val latestReady by rememberUpdatedState(onPlayerReady)
     val latestError by rememberUpdatedState(onEmbedError)
+    val latestVolume by rememberUpdatedState(volumeFraction)
+    val latestSpeed by rememberUpdatedState(playbackSpeed)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    val html = remember(videoId) { buildYouTubeHtml(videoId) }
+    val safeVideoId = remember(videoId) {
+        videoId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(11)
+    }
+    val html = remember(safeVideoId) { buildYouTubeHtml(safeVideoId) }
 
     LaunchedEffect(volumeFraction) {
         controller.setVolume(volumeFraction)
@@ -109,7 +164,8 @@ fun YouTubeWebPlayer(
                     useWideViewPort = true
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     cacheMode = WebSettings.LOAD_DEFAULT
-                    userAgentString = settings.userAgentString + " NewTubeVOT/1.0"
+                    userAgentString =
+                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
                 }
                 webChromeClient = WebChromeClient()
                 webViewClient = object : WebViewClient() {
@@ -117,11 +173,24 @@ fun YouTubeWebPlayer(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
+                        // Allow embedded iframe/sub-resource navigations only; block leaving the player shell
+                        if (request?.isForMainFrame == true) {
+                            return true
+                        }
                         val host = request?.url?.host.orEmpty()
                         return !(host.contains("youtube.com") ||
                             host.contains("youtube-nocookie.com") ||
                             host.contains("googlevideo.com") ||
                             host.contains("ytimg.com"))
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        // Inject universal HTML5 <video> hook as defense-in-depth (works on embed AND m.youtube.com)
+                        view?.evaluateJavascript(
+                            buildVideoHookJs(latestVolume, latestSpeed),
+                            null
+                        )
                     }
                 }
                 addJavascriptInterface(
@@ -129,8 +198,8 @@ fun YouTubeWebPlayer(
                         @JavascriptInterface
                         fun onReady(duration: Double) {
                             mainHandler.post {
-                                controller.setVolume(volumeFraction)
-                                controller.setPlaybackRate(playbackSpeed)
+                                controller.setVolume(latestVolume)
+                                controller.setPlaybackRate(latestSpeed)
                                 latestReady(duration)
                             }
                         }
@@ -153,7 +222,13 @@ fun YouTubeWebPlayer(
                 )
                 controller.webView = this
                 webViewRef = this
-                loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "UTF-8", null)
+                loadDataWithBaseURL(
+                    "https://www.youtube.com",
+                    html,
+                    "text/html",
+                    "UTF-8",
+                    null
+                )
             }
         },
         update = { view ->
@@ -162,9 +237,133 @@ fun YouTubeWebPlayer(
     )
 }
 
-private fun buildYouTubeHtml(videoId: String): String {
-    val safeId = videoId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(11)
+/**
+ * Universal JavaScript hook that binds directly to any HTML5 <video> element on the page
+ * (or inside YouTube's player DOM). Enforces volume/mute and sends real-time play/pause/seek
+ * state directly to Kotlin's NTBridge even if the YouTube IFrame JS API is blocked or delayed.
+ */
+private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String {
+    val vol = initialVolume.coerceIn(0f, 1f)
+    val muted = vol <= 0.005f
+    val rate = initialSpeed.coerceIn(0.5f, 2.0f)
     return """
+(function() {
+  window.__ntTargetVol = $vol;
+  window.__ntTargetMuted = $muted;
+  window.__ntTargetRate = $rate;
+
+  if (window.__ntHookInstalled) {
+    if (window.__ntApplyVolume) window.__ntApplyVolume();
+    if (window.__ntApplyRate) window.__ntApplyRate();
+    return;
+  }
+  window.__ntHookInstalled = true;
+
+  var boundVideos = new WeakSet();
+
+  function hideChrome() {
+    if (location.hostname.indexOf('m.youtube.com') === -1) return;
+    if (document.getElementById('nt-hide-chrome')) return;
+    var st = document.createElement('style');
+    st.id = 'nt-hide-chrome';
+    st.textContent = 'ytm-mobile-topbar-renderer, #header-bar, ytm-single-column-watch-next-results-renderer, .watch-below-the-player { display: none !important; } body, #player-container-id { background: #000 !important; margin: 0 !important; padding: 0 !important; }';
+    document.head && document.head.appendChild(st);
+  }
+
+  function sendState(video, forcePlaying) {
+    if (!video || !window.NTBridge) return;
+    try {
+      var cur = isFinite(video.currentTime) ? video.currentTime : 0;
+      var dur = isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      var playing = (typeof forcePlaying === 'boolean')
+        ? forcePlaying
+        : (!video.paused && !video.ended && video.readyState >= 2);
+      window.NTBridge.onTimeUpdate(cur, dur, playing);
+    } catch (e) {}
+  }
+
+  window.__ntApplyVolume = function() {
+    var videos = document.querySelectorAll('video');
+    for (var i = 0; i < videos.length; i++) {
+      var v = videos[i];
+      try {
+        var target = (typeof window.__ntTargetVol === 'number') ? window.__ntTargetVol : 1;
+        var shouldMute = !!window.__ntTargetMuted || target <= 0.005;
+        if (Math.abs(v.volume - target) > 0.01) {
+          v.volume = target;
+        }
+        if (v.muted !== shouldMute) {
+          v.muted = shouldMute;
+        }
+      } catch (e) {}
+    }
+  };
+
+  window.__ntApplyRate = function() {
+    var videos = document.querySelectorAll('video');
+    for (var i = 0; i < videos.length; i++) {
+      var v = videos[i];
+      try {
+        var target = (typeof window.__ntTargetRate === 'number') ? window.__ntTargetRate : 1;
+        if (Math.abs(v.playbackRate - target) > 0.01) {
+          v.playbackRate = target;
+        }
+      } catch (e) {}
+    }
+  };
+
+  function bindVideo(v) {
+    if (!v || boundVideos.has(v)) return;
+    boundVideos.add(v);
+    window.__ntApplyVolume();
+    window.__ntApplyRate();
+
+    v.addEventListener('loadedmetadata', function() {
+      if (window.NTBridge && isFinite(v.duration) && v.duration > 0) {
+        window.NTBridge.onReady(v.duration);
+      }
+      window.__ntApplyVolume();
+      sendState(v);
+    });
+    v.addEventListener('play', function() { window.__ntApplyVolume(); sendState(v, true); });
+    v.addEventListener('playing', function() { window.__ntApplyVolume(); sendState(v, true); });
+    v.addEventListener('pause', function() { sendState(v, false); });
+    v.addEventListener('ended', function() { sendState(v, false); });
+    v.addEventListener('waiting', function() { sendState(v, false); });
+    v.addEventListener('stalled', function() { sendState(v, false); });
+    v.addEventListener('seeking', function() { sendState(v); });
+    v.addEventListener('seeked', function() { sendState(v); });
+    v.addEventListener('volumechange', function() {
+      var target = (typeof window.__ntTargetVol === 'number') ? window.__ntTargetVol : 1;
+      var shouldMute = !!window.__ntTargetMuted || target <= 0.005;
+      if (Math.abs(v.volume - target) > 0.02 || v.muted !== shouldMute) {
+        window.__ntApplyVolume();
+      }
+    });
+  }
+
+  function scanAndSync() {
+    hideChrome();
+    var videos = document.querySelectorAll('video');
+    if (videos.length > 0) {
+      var main = videos[0];
+      bindVideo(main);
+      window.__ntApplyVolume();
+      sendState(main);
+    }
+  }
+
+  var observer = new MutationObserver(scanAndSync);
+  if (document.documentElement) {
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  setInterval(scanAndSync, 250);
+  scanAndSync();
+})();
+""".trimIndent()
+}
+
+private fun buildYouTubeHtml(safeId: String): String = """
 <!DOCTYPE html>
 <html>
 <head>
@@ -172,7 +371,7 @@ private fun buildYouTubeHtml(videoId: String): String {
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
-  #player { width: 100%; height: 100%; }
+  #player { width: 100%; height: 100%; border: 0; }
 </style>
 </head>
 <body>
@@ -182,6 +381,40 @@ private fun buildYouTubeHtml(videoId: String): String {
   var ntPlayer = null;
   var ntTimer = null;
   var isPlaying = false;
+  window.__ntTargetVol = 1;
+  window.__ntTargetMuted = false;
+  window.__ntTargetRate = 1;
+
+  function applyApiVolume() {
+    if (!ntPlayer) return;
+    try {
+      var vol = (typeof window.__ntTargetVol === 'number') ? window.__ntTargetVol : 1;
+      var muted = !!window.__ntTargetMuted || vol <= 0.005;
+      if (muted && ntPlayer.mute) ntPlayer.mute();
+      else if (ntPlayer.unMute) ntPlayer.unMute();
+      if (ntPlayer.setVolume) ntPlayer.setVolume(Math.round(vol * 100));
+    } catch (e) {}
+  }
+
+  window.__ntApplyVolume = applyApiVolume;
+  window.__ntApplyRate = function() {
+    if (!ntPlayer || !ntPlayer.setPlaybackRate) return;
+    try { ntPlayer.setPlaybackRate(window.__ntTargetRate || 1); } catch (e) {}
+  };
+
+  function emitState(playingOverride) {
+    if (!ntPlayer || !ntPlayer.getCurrentTime || !window.NTBridge) return;
+    try {
+      var cur = ntPlayer.getCurrentTime() || 0;
+      var d = ntPlayer.getDuration() || 0;
+      var st = (ntPlayer.getPlayerState) ? ntPlayer.getPlayerState() : -1;
+      var playing = (typeof playingOverride === 'boolean')
+        ? playingOverride
+        : (st === 1);
+      isPlaying = playing;
+      window.NTBridge.onTimeUpdate(cur, d, playing);
+    } catch (err) {}
+  }
 
   function onYouTubeIframeAPIReady() {
     ntPlayer = new YT.Player('player', {
@@ -196,33 +429,28 @@ private fun buildYouTubeHtml(videoId: String): String {
         modestbranding: 1,
         fs: 1,
         iv_load_policy: 3,
+        enablejsapi: 1,
         origin: 'https://www.youtube.com'
       },
       events: {
-        onReady: function(e) {
+        onReady: function() {
           var dur = 0;
-          try { dur = ntPlayer.getDuration() || 0; } catch(err) {}
-          NTBridge.onReady(dur);
+          try { dur = ntPlayer.getDuration() || 0; } catch (err) {}
+          applyApiVolume();
+          if (window.NTBridge) window.NTBridge.onReady(dur);
           if (ntTimer) clearInterval(ntTimer);
           ntTimer = setInterval(function() {
-            if (!ntPlayer || !ntPlayer.getCurrentTime) return;
-            try {
-              var cur = ntPlayer.getCurrentTime() || 0;
-              var d = ntPlayer.getDuration() || 0;
-              NTBridge.onTimeUpdate(cur, d, isPlaying);
-            } catch(err) {}
-          }, 250);
+            applyApiVolume();
+            emitState();
+          }, 220);
         },
         onStateChange: function(e) {
-          isPlaying = (e.data === YT.PlayerState.PLAYING);
-          try {
-            var cur = ntPlayer.getCurrentTime() || 0;
-            var d = ntPlayer.getDuration() || 0;
-            NTBridge.onTimeUpdate(cur, d, isPlaying);
-          } catch(err) {}
+          var playing = (e.data === 1);
+          applyApiVolume();
+          emitState(playing);
         },
         onError: function(e) {
-          NTBridge.onError(e.data || -1);
+          if (window.NTBridge) window.NTBridge.onError(e.data || -1);
         }
       }
     });
@@ -231,4 +459,3 @@ private fun buildYouTubeHtml(videoId: String): String {
 </body>
 </html>
 """.trimIndent()
-}

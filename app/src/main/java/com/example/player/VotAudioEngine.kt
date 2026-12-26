@@ -130,6 +130,20 @@ class VotAudioEngine {
         }
 
         runCatching {
+            if (!videoPlaying) {
+                if (mp.isPlaying) {
+                    mp.pause()
+                }
+                _isPlaying.value = false
+                val durationMs = mp.duration
+                if (durationMs <= 0 || targetMs < durationMs) {
+                    if (abs(mp.currentPosition - targetMs) > 350) {
+                        mp.seekTo(targetMs)
+                    }
+                }
+                return
+            }
+
             val durationMs = mp.duration
             if (durationMs > 0 && targetMs >= durationMs) {
                 if (mp.isPlaying) {
@@ -140,18 +154,15 @@ class VotAudioEngine {
             }
 
             val driftMs = abs(mp.currentPosition - targetMs)
-            if (driftMs > 450) {
+            if (driftMs > 350) {
                 mp.seekTo(targetMs)
             }
 
-            if (videoPlaying && !mp.isPlaying) {
+            if (!mp.isPlaying) {
                 mp.start()
                 applySpeed(mp, currentSpeed)
-                _isPlaying.value = true
-            } else if (!videoPlaying && mp.isPlaying) {
-                mp.pause()
-                _isPlaying.value = false
             }
+            _isPlaying.value = true
         }
     }
 
