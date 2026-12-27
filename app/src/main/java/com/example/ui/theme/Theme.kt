@@ -1,67 +1,126 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import com.example.data.model.ThemeMode
 
 private val NewTubeDarkColorScheme = darkColorScheme(
-    primary = NewTubeCrimson,
-    onPrimary = InkPrimary,
-    primaryContainer = NewTubeCrimsonSoft,
-    onPrimaryContainer = InkPrimary,
-    secondary = VotCyan,
-    onSecondary = ObsidianBg,
-    secondaryContainer = VotCyanContainer,
-    onSecondaryContainer = VotCyan,
+    primary = NewTubeRed,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF3D0C17),
+    onPrimaryContainer = Color.White,
+    secondary = VotCyanDark,
+    onSecondary = Color(0xFF051318),
+    secondaryContainer = VotCyanContainerDark,
+    onSecondaryContainer = VotCyanDark,
     tertiary = StatusSuccess,
-    onTertiary = ObsidianBg,
-    background = ObsidianBg,
-    onBackground = InkPrimary,
-    surface = ObsidianSurface,
-    onSurface = InkPrimary,
-    surfaceVariant = ObsidianCard,
-    onSurfaceVariant = InkSecondary,
-    surfaceContainerLowest = ObsidianBg,
-    surfaceContainerLow = ObsidianSurface,
-    surfaceContainer = ObsidianCard,
-    surfaceContainerHigh = ObsidianCardHigh,
-    outline = ObsidianOutline,
-    outlineVariant = ObsidianOutlineSubtle,
+    onTertiary = Color.Black,
+    background = NtDarkBackground,
+    onBackground = NtDarkOnSurface,
+    surface = NtDarkSurface,
+    onSurface = NtDarkOnSurface,
+    surfaceVariant = NtDarkCard,
+    onSurfaceVariant = NtDarkOnSurfaceSecondary,
+    surfaceContainerLowest = NtDarkBackground,
+    surfaceContainerLow = NtDarkSurface,
+    surfaceContainer = NtDarkCard,
+    surfaceContainerHigh = NtDarkCardHigh,
+    surfaceContainerHighest = NtDarkPill,
+    outline = NtDarkDivider,
+    outlineVariant = Color(0x14FFFFFF),
     error = StatusError,
-    onError = ObsidianBg
+    onError = Color.Black
+)
+
+private val NewTubePureBlackColorScheme = NewTubeDarkColorScheme.copy(
+    background = NtPureBlackBg,
+    surface = NtPureBlackSurface,
+    surfaceVariant = NtPureBlackCard,
+    surfaceContainerLowest = NtPureBlackBg,
+    surfaceContainerLow = NtPureBlackSurface,
+    surfaceContainer = NtPureBlackCard,
+    surfaceContainerHigh = NtPureBlackCardHigh
+)
+
+private val NewTubeLightColorScheme = lightColorScheme(
+    primary = NewTubeRed,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFE5EB),
+    onPrimaryContainer = Color(0xFF4A0010),
+    secondary = VotCyanLight,
+    onSecondary = Color.White,
+    secondaryContainer = VotCyanContainerLight,
+    onSecondaryContainer = Color(0xFF003B45),
+    tertiary = Color(0xFF0A8F5C),
+    onTertiary = Color.White,
+    background = NtLightBackground,
+    onBackground = NtLightOnSurface,
+    surface = NtLightSurface,
+    onSurface = NtLightOnSurface,
+    surfaceVariant = NtLightCard,
+    onSurfaceVariant = NtLightOnSurfaceSecondary,
+    surfaceContainerLowest = NtLightBackground,
+    surfaceContainerLow = NtLightCard,
+    surfaceContainer = NtLightCard,
+    surfaceContainerHigh = NtLightCardHigh,
+    surfaceContainerHighest = NtLightCardHigh,
+    outline = NtLightDivider,
+    outlineVariant = Color(0x0D000000),
+    error = Color(0xFFD32F2F),
+    onError = Color.White
 )
 
 private val NewTubeShapes = Shapes(
     small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
-fun NewTubeVotTheme(content: @Composable () -> Unit) {
+fun NewTubeVotTheme(
+    themeMode: ThemeMode = ThemeMode.DARK,
+    content: @Composable () -> Unit
+) {
+    val systemDark = isSystemInDarkTheme()
+    val useLight = when (themeMode) {
+        ThemeMode.LIGHT -> true
+        ThemeMode.DARK, ThemeMode.PURE_BLACK -> false
+        ThemeMode.SYSTEM -> !systemDark
+    }
+    val scheme = when (themeMode) {
+        ThemeMode.LIGHT -> NewTubeLightColorScheme
+        ThemeMode.PURE_BLACK -> NewTubePureBlackColorScheme
+        ThemeMode.DARK -> NewTubeDarkColorScheme
+        ThemeMode.SYSTEM -> if (systemDark) NewTubeDarkColorScheme else NewTubeLightColorScheme
+    }
+
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window
             if (window != null) {
                 WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = false
-                    isAppearanceLightNavigationBars = false
+                    isAppearanceLightStatusBars = useLight
+                    isAppearanceLightNavigationBars = useLight
                 }
             }
         }
     }
 
     MaterialTheme(
-        colorScheme = NewTubeDarkColorScheme,
+        colorScheme = scheme,
         typography = AppTypography,
         shapes = NewTubeShapes,
         content = content

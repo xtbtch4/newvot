@@ -3,22 +3,37 @@ package com.example
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DownloadDone
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Subscriptions
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Subscriptions
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -26,25 +41,42 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.model.ActiveScreen
 import com.example.data.model.AppTab
+import com.example.data.model.OverlayScreen
+import com.example.data.model.VideoItem
+import com.example.data.model.VotState
+import com.example.data.model.WatchPresentation
 import com.example.ui.MainViewModel
+import com.example.ui.components.MiniPlayerBar
+import com.example.ui.player.YouTubePlayerController
+import com.example.ui.player.YouTubeWebPlayer
+import com.example.ui.screens.ChannelScreen
+import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.PlayerScreen
+import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SubscriptionsScreen
 import com.example.ui.theme.NewTubeVotTheme
-import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.VotCyan
-import com.example.ui.theme.VotCyanContainer
 
 class MainActivity : ComponentActivity() {
 
@@ -56,7 +88,8 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent)
 
         setContent {
-            NewTubeVotTheme {
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            NewTubeVotTheme(themeMode = settings.themeMode) {
                 NewTubeVotApp(viewModel = viewModel)
             }
         }
@@ -77,15 +110,53 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class NavTabMeta(
+    val tab: AppTab,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+private val NAV_TABS = listOf(
+    NavTabMeta(AppTab.HOME, "Главная", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home_item"),
+    NavTabMeta(AppTab.SUBSCRIPTIONS, "Подписки", Icons.Rounded.Subscriptions, Icons.Outlined.Subscriptions, "nav_subs_item"),
+    NavTabMeta(AppTab.DOWNLOADS, "Загрузки", Icons.Rounded.DownloadDone, Icons.Outlined.DownloadDone, "nav_downloads_item"),
+    NavTabMeta(AppTab.LIBRARY, "Библиотека", Icons.Rounded.VideoLibrary, Icons.Outlined.VideoLibrary, "nav_library_item")
+)
+
 @Composable
 private fun NewTubeVotApp(viewModel: MainViewModel) {
-    val activeScreen by viewModel.activeScreen.collectAsStateWithLifecycle()
-    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val overlayScreen by viewModel.overlayScreen.collectAsStateWithLifecycle()
+    val watchPresentation by viewModel.watchPresentation.collectAsStateWithLifecycle()
+    val currentVideo by viewModel.currentVideo.collectAsStateWithLifecycle()
+
+    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val homeFeedState by viewModel.homeFeedState.collectAsStateWithLifecycle()
+    val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
+    val subsFeedState by viewModel.subsFeedState.collectAsStateWithLifecycle()
+    val channelFeedState by viewModel.channelFeedState.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
+    val watchLater by viewModel.watchLater.collectAsStateWithLifecycle()
+    val likedVideos by viewModel.likedVideos.collectAsStateWithLifecycle()
+
     val query by viewModel.queryInput.collectAsStateWithLifecycle()
+    val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
+    val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val isOpeningUrl by viewModel.isOpeningUrl.collectAsStateWithLifecycle()
+
+    val videoDetails by viewModel.videoDetails.collectAsStateWithLifecycle()
+    val sponsorSegments by viewModel.sponsorSegments.collectAsStateWithLifecycle()
+    val rydVotes by viewModel.rydVotes.collectAsStateWithLifecycle()
+    val deArrowTitle by viewModel.deArrowTitle.collectAsStateWithLifecycle()
+    val comments by viewModel.comments.collectAsStateWithLifecycle()
+    val isLoadingComments by viewModel.isLoadingComments.collectAsStateWithLifecycle()
+    val isDownloadingAudio by viewModel.isDownloadingAudio.collectAsStateWithLifecycle()
+
     val votState by viewModel.votState.collectAsStateWithLifecycle()
     val audioMix by viewModel.audioMix.collectAsStateWithLifecycle()
     val effectiveOriginalVolume by viewModel.effectiveOriginalVolume.collectAsStateWithLifecycle()
@@ -95,172 +166,361 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
     val subtitleCues by viewModel.subtitleCues.collectAsStateWithLifecycle()
     val currentPosition by viewModel.currentVideoPosition.collectAsStateWithLifecycle()
     val currentDuration by viewModel.currentVideoDuration.collectAsStateWithLifecycle()
-    val embedErrorCode by viewModel.embedErrorCode.collectAsStateWithLifecycle()
+    val isVideoPlaying by viewModel.isVideoPlaying.collectAsStateWithLifecycle()
+    val pendingSeek by viewModel.pendingSeekSeconds.collectAsStateWithLifecycle()
+    val pendingPlayToggle by viewModel.pendingPlayToggle.collectAsStateWithLifecycle()
+    val availableQualities by viewModel.availableQualities.collectAsStateWithLifecycle()
+    val selectedQuality by viewModel.selectedQuality.collectAsStateWithLifecycle()
+    val pendingQuality by viewModel.pendingQuality.collectAsStateWithLifecycle()
+    val isFullscreen by viewModel.isFullscreen.collectAsStateWithLifecycle()
+
     val audioBuffering by viewModel.audioEngine.isBuffering.collectAsStateWithLifecycle()
     val audioPlaying by viewModel.audioEngine.isPlaying.collectAsStateWithLifecycle()
     val audioError by viewModel.audioEngine.error.collectAsStateWithLifecycle()
+    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
 
-    val isPlayerOpen = activeScreen is ActiveScreen.Player
+    val snackbarHostState = remember { SnackbarHostState() }
+    val playerController = remember { YouTubePlayerController() }
+    var topInsetPadding by remember { mutableStateOf(0.dp) }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 680.dp && !isPlayerOpen
+    LaunchedEffect(toastMessage) {
+        val msg = toastMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearToast()
+        }
+    }
 
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = ObsidianBg,
-            contentWindowInsets = WindowInsets.safeDrawing,
-            bottomBar = {
-                if (!isPlayerOpen && !useRail) {
-                    NavigationBar(
-                        containerColor = ObsidianSurface,
-                        tonalElevation = 0.dp
-                    ) {
-                        NavigationBarItem(
-                            selected = selectedTab == AppTab.HOME,
-                            onClick = { viewModel.selectTab(AppTab.HOME) },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selectedTab == AppTab.HOME) Icons.Rounded.Home else Icons.Outlined.Home,
-                                    contentDescription = stringResource(R.string.nav_home)
+    // Intercept Back press while in fullscreen to exit cleanly instead of closing the player
+    BackHandler(enabled = isFullscreen) {
+        playerController.exitFullscreen()
+        viewModel.setFullscreen(false)
+    }
+
+    val isExpanded = watchPresentation == WatchPresentation.EXPANDED && currentVideo != null
+    val isMini = watchPresentation == WatchPresentation.MINI && currentVideo != null
+    val showBottomChrome = !isExpanded && !isFullscreen &&
+        overlayScreen !is OverlayScreen.Search &&
+        overlayScreen !is OverlayScreen.Settings
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 680.dp && !isExpanded && !isFullscreen
+
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                bottomBar = {
+                    if (!isExpanded && !isFullscreen && !useRail) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (isMini && currentVideo != null) {
+                                val v = currentVideo!!
+                                val progress = if (currentDuration > 1.0) {
+                                    (currentPosition / currentDuration).toFloat().coerceIn(0f, 1f)
+                                } else 0f
+                                MiniPlayerBar(
+                                    video = v,
+                                    isPlaying = isVideoPlaying,
+                                    votActive = votState is VotState.Ready && audioMix.votEnabled,
+                                    progress = progress,
+                                    onExpand = viewModel::expandPlayer,
+                                    onTogglePlay = viewModel::togglePlayPause,
+                                    onDismiss = { viewModel.dismissPlayer() }
                                 )
-                            },
-                            label = { Text(stringResource(R.string.nav_home)) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = VotCyan,
-                                selectedTextColor = VotCyan,
-                                indicatorColor = VotCyanContainer
-                            ),
-                            modifier = Modifier.testTag("nav_home_item")
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == AppTab.SETTINGS,
-                            onClick = { viewModel.selectTab(AppTab.SETTINGS) },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selectedTab == AppTab.SETTINGS) Icons.Rounded.Settings else Icons.Outlined.Settings,
-                                    contentDescription = stringResource(R.string.nav_settings)
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_settings)) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = VotCyan,
-                                selectedTextColor = VotCyan,
-                                indicatorColor = VotCyanContainer
-                            ),
-                            modifier = Modifier.testTag("nav_settings_item")
-                        )
+                            }
+                            if (showBottomChrome) {
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 0.dp
+                                ) {
+                                    NAV_TABS.forEach { meta ->
+                                        val selected = overlayScreen is OverlayScreen.None && selectedTab == meta.tab
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { viewModel.selectTab(meta.tab) },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (selected) meta.selectedIcon else meta.unselectedIcon,
+                                                    contentDescription = meta.label
+                                                )
+                                            },
+                                            label = { Text(meta.label, maxLines = 1) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = MaterialTheme.colorScheme.onBackground,
+                                                selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                                                indicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                            ),
+                                            modifier = Modifier.testTag(meta.testTag)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            }
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                if (useRail) {
-                    NavigationRail(containerColor = ObsidianSurface) {
-                        NavigationRailItem(
-                            selected = selectedTab == AppTab.HOME,
-                            onClick = { viewModel.selectTab(AppTab.HOME) },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selectedTab == AppTab.HOME) Icons.Rounded.Home else Icons.Outlined.Home,
-                                    contentDescription = stringResource(R.string.nav_home)
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_home)) },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = VotCyan,
-                                selectedTextColor = VotCyan,
-                                indicatorColor = VotCyanContainer
-                            )
-                        )
-                        NavigationRailItem(
-                            selected = selectedTab == AppTab.SETTINGS,
-                            onClick = { viewModel.selectTab(AppTab.SETTINGS) },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selectedTab == AppTab.SETTINGS) Icons.Rounded.Settings else Icons.Outlined.Settings,
-                                    contentDescription = stringResource(R.string.nav_settings)
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_settings)) },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = VotCyan,
-                                selectedTextColor = VotCyan,
-                                indicatorColor = VotCyanContainer
-                            )
-                        )
-                    }
-                }
+            ) { innerPadding ->
+                topInsetPadding = innerPadding.calculateTopPadding()
 
-                Crossfade(
-                    targetState = activeScreen,
-                    label = "screen_crossfade",
-                    modifier = Modifier.weight(1f)
-                ) { screen ->
-                    when (screen) {
-                        ActiveScreen.Main -> {
-                            Crossfade(targetState = selectedTab, label = "tab_crossfade") { tab ->
-                                when (tab) {
-                                    AppTab.HOME -> HomeScreen(
-                                        query = query,
-                                        isOpeningUrl = isOpeningUrl,
-                                        searchState = searchState,
-                                        history = history,
-                                        onQueryChange = viewModel::updateQueryInput,
-                                        onSubmit = viewModel::submitInput,
-                                        onOpenVideo = { viewModel.openVideo(it) },
-                                        onOpenSettings = { viewModel.selectTab(AppTab.SETTINGS) }
-                                    )
-
-                                    AppTab.SETTINGS -> SettingsScreen(
-                                        currentSettings = settings,
-                                        historyCount = history.size,
-                                        onSave = viewModel::saveSettings,
-                                        onClearHistory = viewModel::clearHistory
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (useRail && showBottomChrome) {
+                            NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                                NAV_TABS.forEach { meta ->
+                                    val selected = overlayScreen is OverlayScreen.None && selectedTab == meta.tab
+                                    NavigationRailItem(
+                                        selected = selected,
+                                        onClick = { viewModel.selectTab(meta.tab) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) meta.selectedIcon else meta.unselectedIcon,
+                                                contentDescription = meta.label
+                                            )
+                                        },
+                                        label = { Text(meta.label, maxLines = 1) },
+                                        colors = NavigationRailItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.onBackground,
+                                            selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                                            indicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                        )
                                     )
                                 }
                             }
                         }
 
-                        is ActiveScreen.Player -> {
-                            PlayerScreen(
-                                video = screen.video,
-                                votState = votState,
-                                audioMix = audioMix,
-                                effectiveOriginalVolume = effectiveOriginalVolume,
-                                sourceLang = sourceLang,
-                                targetLang = targetLang,
-                                liveVoiceEnabled = liveVoice,
-                                hasOAuthToken = settings.yandexOAuthToken.isNotBlank(),
-                                isAudioBuffering = audioBuffering,
-                                isAudioPlaying = audioPlaying,
-                                audioError = audioError,
-                                subtitleCues = subtitleCues,
-                                currentPositionSeconds = currentPosition,
-                                durationSeconds = currentDuration,
-                                embedErrorCode = embedErrorCode,
-                                onBack = { viewModel.closePlayer() },
-                                onOpenSettings = { viewModel.closePlayer(navigateToSettings = true) },
-                                onStartTranslate = { bypass -> viewModel.startTranslation(bypass) },
-                                onCancelTranslate = viewModel::cancelTranslation,
-                                onVotEnabledChange = viewModel::setVotEnabled,
-                                onSubtitlesEnabledChange = viewModel::setSubtitlesEnabled,
-                                onOriginalVolumeChange = viewModel::setOriginalVolume,
-                                onTranslationVolumeChange = viewModel::setTranslationVolume,
-                                onSmartDuckingChange = viewModel::setSmartDucking,
-                                onPlaybackSpeedChange = viewModel::setPlaybackSpeed,
-                                onSourceLangChange = viewModel::setSourceLanguage,
-                                onTargetLangChange = viewModel::setTargetLanguage,
-                                onLiveVoiceChange = viewModel::setLiveVoice,
-                                onPlayerReady = viewModel::onPlayerReady,
-                                onPlayerTimeUpdate = viewModel::onPlayerTimeUpdate,
-                                onEmbedError = viewModel::onEmbedError
-                            )
+                        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                            Crossfade(targetState = selectedTab, label = "tab_crossfade") { tab ->
+                                when (tab) {
+                                    AppTab.HOME -> HomeScreen(
+                                        feedState = homeFeedState,
+                                        selectedCategory = selectedCategory,
+                                        onSelectCategory = viewModel::selectCategory,
+                                        onRefresh = { viewModel.loadHomeFeed() },
+                                        onOpenSearch = viewModel::openSearch,
+                                        onOpenSettings = viewModel::openSettings,
+                                        onOpenVideo = { viewModel.openVideo(it) },
+                                        onOpenChannel = viewModel::openChannel
+                                    )
+
+                                    AppTab.SUBSCRIPTIONS -> SubscriptionsScreen(
+                                        channels = subscriptions,
+                                        feedState = subsFeedState,
+                                        onRefresh = viewModel::refreshSubscriptionsFeed,
+                                        onOpenChannel = { ch ->
+                                            viewModel.openChannel(ch.channelId, ch.name, ch.avatarUrl)
+                                        },
+                                        onOpenVideo = { viewModel.openVideo(it) },
+                                        onOpenSearch = viewModel::openSearch
+                                    )
+
+                                    AppTab.DOWNLOADS -> DownloadsScreen(
+                                        downloads = downloads,
+                                        onPlayOffline = { dl ->
+                                            viewModel.openVideo(
+                                                VideoItem(
+                                                    videoId = dl.videoId,
+                                                    title = dl.title,
+                                                    channelName = dl.channelName,
+                                                    thumbnailUrl = dl.thumbnailUrl,
+                                                    lastTranslatedLang = dl.language.uppercase()
+                                                ),
+                                                autoStartTranslate = false
+                                            )
+                                        },
+                                        onDelete = viewModel::deleteDownload
+                                    )
+
+                                    AppTab.LIBRARY -> LibraryScreen(
+                                        history = history,
+                                        watchLater = watchLater,
+                                        likedVideos = likedVideos,
+                                        onOpenVideo = { viewModel.openVideo(it) },
+                                        onOpenSettings = viewModel::openSettings
+                                    )
+                                }
+                            }
+
+                            when (val ov = overlayScreen) {
+                                OverlayScreen.None -> Unit
+                                OverlayScreen.Search -> SearchScreen(
+                                    query = query,
+                                    suggestions = suggestions,
+                                    searchHistory = searchHistory,
+                                    searchState = searchState,
+                                    isOpeningUrl = isOpeningUrl,
+                                    onQueryChange = viewModel::updateQueryInput,
+                                    onSubmit = viewModel::submitInput,
+                                    onRemoveHistoryItem = viewModel::removeSearchQuery,
+                                    onClearHistory = viewModel::clearSearchHistory,
+                                    onOpenVideo = { viewModel.openVideo(it) },
+                                    onBack = viewModel::closeOverlay
+                                )
+                                OverlayScreen.Settings -> SettingsScreen(
+                                    currentSettings = settings,
+                                    historyCount = history.size,
+                                    searchHistoryCount = searchHistory.size,
+                                    onSave = viewModel::saveSettings,
+                                    onClearHistory = viewModel::clearHistory,
+                                    onClearSearchHistory = viewModel::clearSearchHistory,
+                                    onBack = viewModel::closeOverlay
+                                )
+                                is OverlayScreen.Channel -> ChannelScreen(
+                                    channelId = ov.channelId,
+                                    name = ov.name,
+                                    avatarUrl = ov.avatarUrl,
+                                    isSubscribed = subscriptions.any { it.channelId == ov.channelId },
+                                    feedState = channelFeedState,
+                                    onToggleSubscribe = {
+                                        viewModel.toggleSubscribe(ov.channelId, ov.name, ov.avatarUrl)
+                                    },
+                                    onOpenVideo = { viewModel.openVideo(it) },
+                                    onBack = viewModel::closeOverlay
+                                )
+                            }
                         }
                     }
+
+                    val activeVideo = currentVideo
+                    if (activeVideo != null && isExpanded && !isFullscreen) {
+                        val activeChannelId = videoDetails?.channelId?.ifBlank { activeVideo.channelId }
+                            ?: activeVideo.channelId
+                        val activeChannelName = videoDetails?.channelName?.ifBlank { activeVideo.channelName }
+                            ?: activeVideo.channelName
+                        val activeChannelAvatar = videoDetails?.channelAvatarUrl?.ifBlank { activeVideo.channelAvatarUrl }
+                            ?: activeVideo.channelAvatarUrl
+
+                        PlayerScreen(
+                            video = activeVideo,
+                            videoDetails = videoDetails,
+                            deArrowTitle = deArrowTitle,
+                            rydVotes = rydVotes,
+                            sponsorSegments = sponsorSegments,
+                            comments = comments,
+                            isLoadingComments = isLoadingComments,
+                            isSubscribed = activeChannelId.isNotBlank() &&
+                                subscriptions.any { it.channelId == activeChannelId },
+                            isWatchLater = watchLater.any { it.videoId == activeVideo.videoId },
+                            isLiked = likedVideos.any { it.videoId == activeVideo.videoId },
+                            isDownloadingAudio = isDownloadingAudio,
+                            votState = votState,
+                            audioMix = audioMix,
+                            effectiveOriginalVolume = effectiveOriginalVolume,
+                            sourceLang = sourceLang,
+                            targetLang = targetLang,
+                            liveVoiceEnabled = liveVoice,
+                            hasOAuthToken = settings.yandexOAuthToken.isNotBlank(),
+                            isAudioBuffering = audioBuffering,
+                            isAudioPlaying = audioPlaying,
+                            audioError = audioError,
+                            subtitleCues = subtitleCues,
+                            currentPositionSeconds = currentPosition,
+                            onMinimize = viewModel::minimizePlayer,
+                            onDismiss = { viewModel.dismissPlayer() },
+                            onOpenSettings = {
+                                viewModel.minimizePlayer()
+                                viewModel.openSettings()
+                            },
+                            onOpenChannel = viewModel::openChannel,
+                            onOpenVideo = { viewModel.openVideo(it) },
+                            onToggleSubscribe = {
+                                viewModel.toggleSubscribe(activeChannelId, activeChannelName, activeChannelAvatar)
+                            },
+                            onToggleWatchLater = { viewModel.toggleWatchLater(activeVideo) },
+                            onToggleLiked = { viewModel.toggleLiked(activeVideo) },
+                            onDownloadAudio = viewModel::downloadCurrentVotAudio,
+                            onLoadComments = viewModel::loadComments,
+                            onSeek = viewModel::seekPlayer,
+                            onStartTranslate = { bypass -> viewModel.startTranslation(bypass) },
+                            onCancelTranslate = viewModel::cancelTranslation,
+                            onVotEnabledChange = viewModel::setVotEnabled,
+                            onSubtitlesEnabledChange = viewModel::setSubtitlesEnabled,
+                            onOriginalVolumeChange = viewModel::setOriginalVolume,
+                            onTranslationVolumeChange = viewModel::setTranslationVolume,
+                            onSmartDuckingChange = viewModel::setSmartDucking,
+                            onPlaybackSpeedChange = viewModel::setPlaybackSpeed,
+                            onSourceLangChange = viewModel::setSourceLanguage,
+                            onTargetLangChange = viewModel::setTargetLanguage,
+                            onLiveVoiceChange = viewModel::setLiveVoice,
+                            availableQualities = availableQualities,
+                            selectedQuality = selectedQuality,
+                            onSelectQuality = viewModel::selectVideoQuality,
+                            onEnterFullscreen = { viewModel.setFullscreen(true) },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Single persistent WebView mounted at root Box (outside Scaffold innerPadding)
+        // so true immersive fullscreen fills 100% edge-to-edge without any status bar gap
+        val activeVideo = currentVideo
+        if (activeVideo != null) {
+            val webViewModifier = when {
+                isFullscreen -> Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .zIndex(10f)
+                isExpanded -> Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = topInsetPadding + 48.dp)
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .zIndex(5f)
+                else -> Modifier
+                    .align(Alignment.BottomStart)
+                    .size(1.dp)
+                    .alpha(0.01f)
+                    .zIndex(-1f)
+            }
+            YouTubeWebPlayer(
+                videoId = activeVideo.videoId,
+                controller = playerController,
+                volumeFraction = effectiveOriginalVolume,
+                playbackSpeed = audioMix.playbackSpeed,
+                isAppFullscreen = isFullscreen,
+                onFullscreenChange = viewModel::setFullscreen,
+                onQualitiesUpdated = viewModel::onQualitiesUpdated,
+                onTimeUpdate = viewModel::onPlayerTimeUpdate,
+                onPlayerReady = viewModel::onPlayerReady,
+                onEmbedError = { code ->
+                    viewModel.showToast("Ошибка плеера YouTube ($code)")
+                },
+                pendingSeekSeconds = pendingSeek,
+                onSeekConsumed = viewModel::consumePendingSeek,
+                pendingPlayToggle = pendingPlayToggle,
+                onPlayToggleConsumed = viewModel::consumePendingPlayToggle,
+                pendingQuality = pendingQuality,
+                onQualityConsumed = viewModel::consumePendingQuality,
+                modifier = webViewModifier
+            )
+
+            // Translucent Exit Fullscreen button when in app-driven immersive fullscreen
+            if (isFullscreen) {
+                IconButton(
+                    onClick = {
+                        playerController.exitFullscreen()
+                        viewModel.setFullscreen(false)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .zIndex(20f)
+                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        .testTag("player_exit_fullscreen_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FullscreenExit,
+                        contentDescription = "Выйти из полноэкранного режима",
+                        tint = Color.White
+                    )
                 }
             }
         }
