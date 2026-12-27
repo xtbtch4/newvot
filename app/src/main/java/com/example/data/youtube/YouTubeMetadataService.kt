@@ -553,6 +553,8 @@ class YouTubeMetadataService(private val httpClient: OkHttpClient) {
             is JSONObject -> {
                 val vr = node.optJSONObject("videoRenderer")
                     ?: node.optJSONObject("compactVideoRenderer")
+                    ?: node.optJSONObject("gridVideoRenderer")
+                    ?: node.optJSONObject("playlistVideoRenderer")
                 if (vr != null) {
                     parseVideoRenderer(vr, hideShorts)?.let { item ->
                         if (seen.add(item.videoId)) out += item

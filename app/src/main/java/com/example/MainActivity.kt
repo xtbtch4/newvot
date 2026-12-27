@@ -32,8 +32,12 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Subscriptions
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
@@ -46,12 +50,15 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,6 +78,7 @@ import com.example.data.model.VotState
 import com.example.data.model.WatchPresentation
 import com.example.ui.MainViewModel
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.formatDuration
 import com.example.ui.player.YouTubePlayerController
 import com.example.ui.player.YouTubeWebPlayer
 import com.example.ui.screens.AccountLoginScreen
@@ -483,6 +491,10 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                             selectedQuality = selectedQuality,
                             onSelectQuality = viewModel::selectVideoQuality,
                             onEnterFullscreen = { viewModel.setFullscreen(true) },
+                            durationSeconds = currentDuration,
+                            isVideoPlaying = isVideoPlaying,
+                            onTogglePlayPause = viewModel::togglePlayPause,
+                            isFullscreen = isFullscreen,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .zIndex(1f)
@@ -538,32 +550,36 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                 modifier = webViewModifier
             )
 
-            // Only show Exit Fullscreen button for app-driven fullscreen (YouTube's customView
-            // fullscreen already has its own exit control), and auto-hide it after 3 seconds.
+            // App-driven fullscreen controls overlay (auto-hides after 3.5s, tap anywhere on bottom/top bar to reveal)
             if (isFullscreen && !isCustomFullscreen) {
-                var showExitBtn by remember { mutableStateOf(true) }
-                LaunchedEffect(showExitBtn, isFullscreen) {
-                    if (showExitBtn) {
-                        kotlinx.coroutines.delay(3000)
-                        showExitBtn = false
+                var showControls by remember { mutableStateOf(true) }
+                var fsDragging by remember { mutableStateOf(false) }
+                var fsDragFraction by remember { mutableFloatStateOf(0f) }
+                val safeDur = currentDuration.coerceAtLeast(1.0)
+                val fsSlider = if (fsDragging) fsDragFraction else (currentPosition / safeDur).toFloat().coerceIn(0f, 1f)
+
+                LaunchedEffect(showControls, fsDragging, isFullscreen) {
+                    if (showControls && !fsDragging) {
+                        kotlinx.coroutines.delay(3500)
+                        showControls = false
                     }
                 }
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(88.dp)
+                        .fillMaxSize()
                         .zIndex(20f)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
-                        ) { showExitBtn = true },
-                    contentAlignment = Alignment.TopEnd
+                        ) { showControls = !showControls }
                 ) {
                     AnimatedVisibility(
-                        visible = showExitBtn,
+                        visible = showControls,
                         enter = fadeIn(),
                         exit = fadeOut(),
-                        modifier = Modifier.padding(12.dp)
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp)
                     ) {
                         IconButton(
                             onClick = {
@@ -571,7 +587,7 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                                 viewModel.setFullscreen(false)
                             },
                             modifier = Modifier
-                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                                .background(Color.Black.copy(alpha = 0.6f), CircleShape)
                                 .testTag("player_exit_fullscreen_button")
                         ) {
                             Icon(
@@ -579,6 +595,74 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                                 contentDescription = "Выйти из полноэкранного режима",
                                 tint = Color.White
                             )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showControls,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Slider(
+                                value = fsSlider,
+                                onValueChange = {
+                                    fsDragging = true
+                                    fsDragFraction = it
+                                },
+                                onValueChangeFinished = {
+                                    val target = (fsDragFraction * safeDur).coerceIn(0.0, safeDur)
+                                    fsDragging = false
+                                    viewModel.seekPlayer(target)
+                                },
+                                enabled = currentDuration > 1.0,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = com.example.ui.theme.NewTubeRed,
+                                    activeTrackColor = com.example.ui.theme.NewTubeRed,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${formatDuration(if (fsDragging) fsSlider * safeDur else currentPosition)} / ${formatDuration(currentDuration)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { viewModel.seekPlayer((currentPosition - 10.0).coerceAtLeast(0.0)) }) {
+                                    Icon(Icons.Rounded.Replay10, contentDescription = "-10с", tint = Color.White)
+                                }
+                                IconButton(onClick = viewModel::togglePlayPause) {
+                                    Icon(
+                                        imageVector = if (isVideoPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isVideoPlaying) "Пауза" else "Играть",
+                                        tint = Color.White
+                                    )
+                                }
+                                IconButton(onClick = { viewModel.seekPlayer((currentPosition + 10.0).coerceAtMost(safeDur)) }) {
+                                    Icon(Icons.Rounded.Forward10, contentDescription = "+10с", tint = Color.White)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        playerController.exitFullscreen()
+                                        viewModel.setFullscreen(false)
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.FullscreenExit, contentDescription = "Выйти", tint = Color.White)
+                                }
+                            }
                         }
                     }
                 }

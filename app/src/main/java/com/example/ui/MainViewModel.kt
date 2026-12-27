@@ -511,6 +511,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun minimizePlayer() {
+        if (_isFullscreen.value) {
+            _isFullscreen.value = false
+            _isCustomFullscreen.value = false
+            return
+        }
         if (_currentVideo.value != null) {
             _watchPresentation.value = WatchPresentation.MINI
         }
@@ -523,6 +528,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissPlayer(navigateToSettings: Boolean = false) {
+        _isFullscreen.value = false
+        _isCustomFullscreen.value = false
         cancelTranslation()
         detailsJob?.cancel()
         audioEngine.release()

@@ -37,13 +37,17 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
@@ -73,12 +77,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -159,9 +166,14 @@ fun PlayerScreen(
     selectedQuality: String = "auto",
     onSelectQuality: (String) -> Unit = {},
     onEnterFullscreen: () -> Unit = {},
+    durationSeconds: Double = 0.0,
+    isVideoPlaying: Boolean = false,
+    onTogglePlayPause: () -> Unit = {},
+    isFullscreen: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    BackHandler { onMinimize() }
+    // Only minimize on Back when NOT in fullscreen — let MainActivity exit fullscreen first!
+    BackHandler(enabled = !isFullscreen) { onMinimize() }
 
     val context = LocalContext.current
     var mixerExpanded by remember { mutableStateOf(false) }
@@ -307,7 +319,17 @@ fun PlayerScreen(
                 .background(Color.Transparent)
         )
 
-        // Synced VOT subtitle banner right under the video frame
+        // Native NewTube Seek Bar (with SponsorBlock segment ticks) & Transport Controls
+        NativeSeekTransportBar(
+            currentSeconds = currentPositionSeconds,
+            durationSeconds = durationSeconds.takeIf { it > 0.5 } ?: video.durationSeconds,
+            isPlaying = isVideoPlaying,
+            sponsorSegments = sponsorSegments,
+            onSeek = onSeek,
+            onTogglePlay = onTogglePlayPause
+        )
+
+        // Synced VOT subtitle banner right under the transport bar
         AnimatedVisibility(visible = activeCue != null) {
             activeCue?.let { cue ->
                 Surface(
@@ -1608,4 +1630,144 @@ private fun formatQualityLabel(code: String): String = when (code) {
     "tiny" -> "144p"
     else -> code
 }
+
+@Composable
+private fun NativeSeekTransportBar(
+    currentSeconds: Double,
+    durationSeconds: Double,
+    isPlaying: Boolean,
+    sponsorSegments: List<SponsorSegment>,
+    onSeek: (Double) -> Unit,
+    onTogglePlay: () -> Unit
+) {
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+
+    val safeDuration = durationSeconds.coerceAtLeast(1.0)
+    val sliderValue = if (isDragging) {
+        dragFraction
+    } else {
+        (currentSeconds / safeDuration).toFloat().coerceIn(0f, 1f)
+    }
+    val displayedSec = if (isDragging) sliderValue * safeDuration else currentSeconds
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Slider(
+                    value = sliderValue,
+                    onValueChange = {
+                        isDragging = true
+                        dragFraction = it
+                    },
+                    onValueChangeFinished = {
+                        val target = (dragFraction * safeDuration).coerceIn(0.0, safeDuration)
+                        isDragging = false
+                        onSeek(target)
+                    },
+                    enabled = durationSeconds > 1.0,
+                    colors = SliderDefaults.colors(
+                        thumbColor = com.example.ui.theme.NewTubeRed,
+                        activeTrackColor = com.example.ui.theme.NewTubeRed,
+                        inactiveTrackColor = MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(32.dp)
+                        .testTag("player_seek_slider")
+                )
+                // SponsorBlock segment markers along the seek track
+                if (sponsorSegments.isNotEmpty() && durationSeconds > 1.0) {
+                    androidx.compose.foundation.Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .align(Alignment.Center)
+                            .padding(horizontal = 10.dp)
+                    ) {
+                        sponsorSegments.forEach { seg ->
+                            val startX = (seg.startSeconds / safeDuration).toFloat().coerceIn(0f, 1f) * size.width
+                            val endX = (seg.endSeconds / safeDuration).toFloat().coerceIn(0f, 1f) * size.width
+                            if (endX > startX) {
+                                drawRect(
+                                    color = SponsorGreen,
+                                    topLeft = Offset(startX, 0f),
+                                    size = Size((endX - startX).coerceAtLeast(3f), size.height)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = formatDuration(displayedSec),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isDragging) com.example.ui.theme.NewTubeRed
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(56.dp)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = { onSeek((currentSeconds - 10.0).coerceAtLeast(0.0)) },
+                        modifier = Modifier.testTag("player_rewind_10_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Replay10,
+                            contentDescription = "Назад на 10 секунд",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(
+                        onClick = onTogglePlay,
+                        modifier = Modifier.testTag("player_play_pause_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Пауза" else "Воспроизвести",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val target = (currentSeconds + 10.0).coerceAtMost(safeDuration)
+                            onSeek(target)
+                        },
+                        modifier = Modifier.testTag("player_forward_10_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Forward10,
+                            contentDescription = "Вперёд на 10 секунд",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                Text(
+                    text = if (durationSeconds > 0.5) formatDuration(durationSeconds) else "--:--",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    modifier = Modifier.width(56.dp)
+                )
+            }
+        }
+    }
+}
+
 
