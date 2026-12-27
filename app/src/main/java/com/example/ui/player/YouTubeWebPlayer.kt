@@ -77,6 +77,17 @@ class YouTubePlayerController {
         )
     }
 
+    fun setSubtitlesEnabled(enabled: Boolean) {
+        eval(
+            """
+            (function(){
+              window.__ntSubtitlesEnabled = $enabled;
+              if (window.__ntApplySubtitles) { window.__ntApplySubtitles(); }
+            })();
+            """.trimIndent()
+        )
+    }
+
     fun pause() {
         eval("try { window.__ntUserPaused = true; var mp = document.getElementById('movie_player'); if (mp && mp.pauseVideo) mp.pauseVideo(); var v = document.querySelector('video'); if (v) v.pause(); } catch(e) {}")
     }
@@ -268,13 +279,15 @@ fun YouTubeWebPlayer(
     pendingPlayToggle: Boolean? = null,
     onPlayToggleConsumed: () -> Unit = {},
     pendingQuality: String? = null,
-    onQualityConsumed: () -> Unit = {}
+    onQualityConsumed: () -> Unit = {},
+    subtitlesEnabled: Boolean = false
 ) {
     val latestTimeUpdate by rememberUpdatedState(onTimeUpdate)
     val latestReady by rememberUpdatedState(onPlayerReady)
     val latestError by rememberUpdatedState(onEmbedError)
     val latestVolume by rememberUpdatedState(volumeFraction)
     val latestSpeed by rememberUpdatedState(playbackSpeed)
+    val latestSubtitles by rememberUpdatedState(subtitlesEnabled)
     val latestFullscreenChange by rememberUpdatedState(onFullscreenChange)
     val latestQualities by rememberUpdatedState(onQualitiesUpdated)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -321,6 +334,10 @@ fun YouTubeWebPlayer(
 
     LaunchedEffect(playbackSpeed) {
         controller.setPlaybackRate(playbackSpeed)
+    }
+
+    LaunchedEffect(subtitlesEnabled) {
+        controller.setSubtitlesEnabled(subtitlesEnabled)
     }
 
     LaunchedEffect(pendingSeekSeconds) {
@@ -457,12 +474,12 @@ fun YouTubeWebPlayer(
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                         super.onPageStarted(view, url, favicon)
-                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed), null)
+                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed, latestSubtitles), null)
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed), null)
+                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed, latestSubtitles), null)
                     }
 
                     override fun doUpdateVisitedHistory(
@@ -471,7 +488,7 @@ fun YouTubeWebPlayer(
                         isReload: Boolean
                     ) {
                         super.doUpdateVisitedHistory(view, url, isReload)
-                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed), null)
+                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed, latestSubtitles), null)
                     }
                 }
                 addJavascriptInterface(
@@ -561,7 +578,11 @@ fun YouTubeWebPlayer(
  * tracks __ntLastGoodTime for zero-loss recovery reload if Chromium freezes on fullscreen exit,
  * and exposes movie_player quality levels & switching.
  */
-private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String {
+private fun buildVideoHookJs(
+    initialVolume: Float,
+    initialSpeed: Float,
+    initialSubtitlesEnabled: Boolean
+): String {
     val vol = initialVolume.coerceIn(0f, 1f)
     val muted = vol <= 0.005f
     val rate = initialSpeed.coerceIn(0.25f, 2.0f)
@@ -570,10 +591,12 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
   window.__ntTargetVol = $vol;
   window.__ntTargetMuted = $muted;
   window.__ntTargetRate = $rate;
+  window.__ntSubtitlesEnabled = $initialSubtitlesEnabled;
 
   if (window.__ntHookInstalled) {
     if (window.__ntApplyVolume) window.__ntApplyVolume(true);
     if (window.__ntApplyRate) window.__ntApplyRate();
+    if (window.__ntApplySubtitles) window.__ntApplySubtitles();
     if (window.__ntHideChrome) window.__ntHideChrome();
     return;
   }
@@ -845,8 +868,49 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
     }
   });
 
+  function applySubtitles() {
+    var enabled = !!window.__ntSubtitlesEnabled;
+    var st = document.getElementById('nt-hide-captions');
+    if (!enabled) {
+      if (!st && document.head) {
+        st = document.createElement('style');
+        st.id = 'nt-hide-captions';
+        st.textContent = [
+          '.ytp-caption-window-container, .caption-window, .ytp-caption-segment,',
+          '.captions-text, .caption-visual-line, .ytm-caption-window-container,',
+          'div[class*="caption-window"] { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }'
+        ].join('\n');
+        document.head.appendChild(st);
+      }
+      var videos = document.querySelectorAll('video');
+      for (var i = 0; i < videos.length; i++) {
+        try {
+          var tracks = videos[i].textTracks;
+          if (tracks) {
+            for (var j = 0; j < tracks.length; j++) {
+              tracks[j].mode = 'disabled';
+            }
+          }
+        } catch (e) {}
+      }
+      var mp = getMoviePlayer();
+      if (mp) {
+        try { if (typeof mp.unloadModule === 'function') { mp.unloadModule('captions'); mp.unloadModule('cc'); } } catch (e) {}
+        try { if (typeof mp.setOption === 'function') mp.setOption('captions', 'track', {}); } catch (e) {}
+      }
+      var ccBtn = document.querySelector('.ytp-subtitles-button[aria-pressed="true"], button[aria-label*="Subtitles"][aria-pressed="true"], button[aria-label*="Субтитры"][aria-pressed="true"]');
+      if (ccBtn) {
+        try { ccBtn.click(); } catch (e) {}
+      }
+    } else if (st && st.parentNode) {
+      st.parentNode.removeChild(st);
+    }
+  }
+  window.__ntApplySubtitles = applySubtitles;
+
   function scanAndSync() {
     hideChrome();
+    applySubtitles();
     var main = pickMainVideo();
     if (main) {
       bindVideo(main);

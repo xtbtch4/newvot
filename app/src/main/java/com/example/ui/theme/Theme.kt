@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import android.graphics.drawable.ColorDrawable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -10,6 +11,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -44,13 +46,16 @@ private val NewTubeDarkColorScheme = darkColorScheme(
 )
 
 private val NewTubePureBlackColorScheme = NewTubeDarkColorScheme.copy(
-    background = NtPureBlackBg,
-    surface = NtPureBlackSurface,
-    surfaceVariant = NtPureBlackCard,
-    surfaceContainerLowest = NtPureBlackBg,
-    surfaceContainerLow = NtPureBlackSurface,
-    surfaceContainer = NtPureBlackCard,
-    surfaceContainerHigh = NtPureBlackCardHigh
+    background = Color(0xFF000000),
+    surface = Color(0xFF000000),
+    surfaceVariant = Color(0xFF0A0A0A),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF000000),
+    surfaceContainer = Color(0xFF0A0A0A),
+    surfaceContainerHigh = Color(0xFF161616),
+    surfaceContainerHighest = Color(0xFF1F1F1F),
+    outline = Color(0xFF242424),
+    outlineVariant = Color(0xFF1A1A1A)
 )
 
 private val NewTubeLightColorScheme = lightColorScheme(
@@ -111,6 +116,7 @@ fun NewTubeVotTheme(
         SideEffect {
             val window = (view.context as? Activity)?.window
             if (window != null) {
+                window.setBackgroundDrawable(ColorDrawable(scheme.background.toArgb()))
                 WindowCompat.getInsetsController(window, view).apply {
                     isAppearanceLightStatusBars = useLight
                     isAppearanceLightNavigationBars = useLight

@@ -193,7 +193,7 @@ data class AudioMixSettings(
     val duckingLevel: Float = 0.18f,
     val playbackSpeed: Float = 1.0f,
     val votEnabled: Boolean = true,
-    val subtitlesEnabled: Boolean = true
+    val subtitlesEnabled: Boolean = false
 )
 
 @Immutable

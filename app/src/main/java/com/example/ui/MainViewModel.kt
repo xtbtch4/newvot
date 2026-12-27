@@ -825,6 +825,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _liveVoiceEnabled.value = enabled
     }
 
+    fun setThemeMode(mode: com.example.data.model.ThemeMode) {
+        viewModelScope.launch {
+            prefsStore.saveSettings(settings.value.copy(themeMode = mode))
+        }
+    }
+
+    fun setEnhancementFlags(
+        sponsorBlock: Boolean = settings.value.sponsorBlockEnabled,
+        returnDislike: Boolean = settings.value.returnDislikeEnabled,
+        deArrow: Boolean = settings.value.deArrowEnabled,
+        hideShorts: Boolean = settings.value.hideShorts
+    ) {
+        viewModelScope.launch {
+            prefsStore.saveSettings(
+                settings.value.copy(
+                    sponsorBlockEnabled = sponsorBlock,
+                    returnDislikeEnabled = returnDislike,
+                    deArrowEnabled = deArrow,
+                    hideShorts = hideShorts
+                )
+            )
+        }
+    }
+
     fun saveSettings(updated: AppSettings) {
         viewModelScope.launch {
             prefsStore.saveSettings(updated)

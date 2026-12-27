@@ -7,8 +7,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -389,7 +394,8 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                                     isSyncingAccount = isSyncingAccount,
                                     onSignInAccount = viewModel::openAccountLogin,
                                     onSyncAccount = viewModel::syncAccount,
-                                    onSignOutAccount = viewModel::signOutAccount
+                                    onSignOutAccount = viewModel::signOutAccount,
+                                    onThemeModeChange = viewModel::setThemeMode
                                 )
                                 OverlayScreen.AccountLogin -> AccountLoginScreen(
                                     onLoginSuccess = viewModel::onAccountLoginSuccess,
@@ -528,28 +534,53 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                 onPlayToggleConsumed = viewModel::consumePendingPlayToggle,
                 pendingQuality = pendingQuality,
                 onQualityConsumed = viewModel::consumePendingQuality,
+                subtitlesEnabled = audioMix.subtitlesEnabled,
                 modifier = webViewModifier
             )
 
-            // Translucent Exit Fullscreen button when in app-driven immersive fullscreen
-            if (isFullscreen) {
-                IconButton(
-                    onClick = {
-                        playerController.exitFullscreen()
-                        viewModel.setFullscreen(false)
-                    },
+            // Only show Exit Fullscreen button for app-driven fullscreen (YouTube's customView
+            // fullscreen already has its own exit control), and auto-hide it after 3 seconds.
+            if (isFullscreen && !isCustomFullscreen) {
+                var showExitBtn by remember { mutableStateOf(true) }
+                LaunchedEffect(showExitBtn, isFullscreen) {
+                    if (showExitBtn) {
+                        kotlinx.coroutines.delay(3000)
+                        showExitBtn = false
+                    }
+                }
+                Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(12.dp)
+                        .size(88.dp)
                         .zIndex(20f)
-                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                        .testTag("player_exit_fullscreen_button")
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { showExitBtn = true },
+                    contentAlignment = Alignment.TopEnd
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FullscreenExit,
-                        contentDescription = "Выйти из полноэкранного режима",
-                        tint = Color.White
-                    )
+                    AnimatedVisibility(
+                        visible = showExitBtn,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                playerController.exitFullscreen()
+                                viewModel.setFullscreen(false)
+                            },
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                                .testTag("player_exit_fullscreen_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FullscreenExit,
+                                contentDescription = "Выйти из полноэкранного режима",
+                                tint = Color.White
+                            )
+                        }
+                    }
                 }
             }
         }

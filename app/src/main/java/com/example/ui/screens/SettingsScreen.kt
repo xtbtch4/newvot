@@ -85,6 +85,7 @@ fun SettingsScreen(
     onSignInAccount: () -> Unit = {},
     onSyncAccount: () -> Unit = {},
     onSignOutAccount: () -> Unit = {},
+    onThemeModeChange: (ThemeMode) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -245,7 +246,10 @@ fun SettingsScreen(
                             ThemeMode.entries.forEach { mode ->
                                 FilterChip(
                                     selected = themeMode == mode,
-                                    onClick = { themeMode = mode },
+                                    onClick = {
+                                        themeMode = mode
+                                        onThemeModeChange(mode)
+                                    },
                                     label = { Text(mode.labelRu) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
