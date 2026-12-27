@@ -62,12 +62,14 @@ class VotAudioEngine {
                 _isBuffering.value = false
                 _isReady.value = true
                 mp.setVolume(currentVolume, currentVolume)
-                applySpeed(mp, currentSpeed)
                 if (pendingSeekMs > 0 && pendingSeekMs < mp.duration) {
                     mp.seekTo(pendingSeekMs)
                 }
                 if (shouldPlayWhenReady) {
                     runCatching { mp.start() }
+                    if (abs(currentSpeed - 1.0f) > 0.02f) {
+                        applySpeed(mp, currentSpeed)
+                    }
                     _isPlaying.value = mp.isPlaying
                 }
             }

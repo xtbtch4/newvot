@@ -89,7 +89,17 @@ class YouTubePlayerController {
     }
 
     fun pause() {
-        eval("try { window.__ntUserPaused = true; var mp = document.getElementById('movie_player'); if (mp && mp.pauseVideo) mp.pauseVideo(); var v = document.querySelector('video'); if (v) v.pause(); } catch(e) {}")
+        eval(
+            """
+            try {
+              window.__ntUserPaused = true;
+              var mp = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+              if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch(e) {} }
+              var v = window.__ntPickMainVideo ? window.__ntPickMainVideo() : document.querySelector('video');
+              if (v && !v.paused) { v.pause(); }
+            } catch(e) {}
+            """.trimIndent()
+        )
     }
 
     fun play() {
@@ -98,10 +108,10 @@ class YouTubePlayerController {
             try {
               window.__ntUserPaused = false;
               if (window.__ntResumeAudioCtx) window.__ntResumeAudioCtx();
-              var mp = document.getElementById('movie_player');
-              if (mp && mp.playVideo) { try { mp.playVideo(); } catch(e) {} }
-              var v = document.querySelector('video');
-              if (v) { var p = v.play(); if (p && p.catch) p.catch(function(){}); }
+              var mp = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+              if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch(e) {} }
+              var v = window.__ntPickMainVideo ? window.__ntPickMainVideo() : document.querySelector('video');
+              if (v && v.paused) { var p = v.play(); if (p && p.catch) p.catch(function(){}); }
             } catch(e) {}
             """.trimIndent()
         )
@@ -303,7 +313,7 @@ fun YouTubeWebPlayer(
         videoId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(11)
     }
     val watchUrl = remember(safeVideoId) {
-        "https://m.youtube.com/watch?v=$safeVideoId&autoplay=1"
+        "https://www.youtube.com/watch?v=$safeVideoId&autoplay=1"
     }
 
     val exitCustomFullscreen: () -> Unit = remember {
@@ -427,7 +437,7 @@ fun YouTubeWebPlayer(
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     cacheMode = WebSettings.LOAD_DEFAULT
                     userAgentString =
-                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
                 }
                 webChromeClient = object : WebChromeClient() {
                     override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -538,9 +548,9 @@ fun YouTubeWebPlayer(
                                 if (vid.isEmpty()) return@post
                                 val sec = resumeSeconds.toInt().coerceAtLeast(0)
                                 val reloadUrl = if (sec > 1) {
-                                    "https://m.youtube.com/watch?v=$vid&t=${sec}s&autoplay=1"
+                                    "https://www.youtube.com/watch?v=$vid&t=${sec}s&autoplay=1"
                                 } else {
-                                    "https://m.youtube.com/watch?v=$vid&autoplay=1"
+                                    "https://www.youtube.com/watch?v=$vid&autoplay=1"
                                 }
                                 wv.loadUrl(reloadUrl)
                             }
@@ -645,14 +655,20 @@ private fun buildVideoHookJs(
     if (!ctx || ctx.state !== 'running') return;
     try {
       var srcUrl = v.currentSrc || v.src || '';
-      if (srcUrl && srcUrl.indexOf('http') === 0 && srcUrl.indexOf(location.origin) !== 0 && !v.crossOrigin) {
+      if (!srcUrl) return;
+      var isSameOrigin = srcUrl.indexOf('blob:') === 0 ||
+        srcUrl.indexOf('data:') === 0 ||
+        srcUrl.indexOf(location.origin) === 0 ||
+        !!v.crossOrigin;
+      if (!isSameOrigin) {
         return;
       }
       var source = ctx.createMediaElementSource(v);
       var gain = ctx.createGain();
       var target = (typeof window.__ntTargetVol === 'number') ? window.__ntTargetVol : 1;
       var shouldMute = !!window.__ntTargetMuted || target <= 0.005;
-      gain.gain.value = shouldMute ? 0 : Math.max(0, Math.min(1, target));
+      var desiredVol = shouldMute ? 0 : Math.max(0, Math.min(1, target));
+      gain.gain.value = desiredVol;
       source.connect(gain);
       gain.connect(ctx.destination);
       audioNodes.set(v, { source: source, gain: gain });
@@ -665,24 +681,30 @@ private fun buildVideoHookJs(
       st = document.createElement('style');
       st.id = 'nt-hide-chrome';
       st.textContent = [
+        '#masthead-container, ytd-masthead, #secondary, #below, #comments, #meta, ytd-watch-metadata,',
+        '#related, ytd-merch-shelf-renderer, #chat, ytd-mini-guide-renderer, tp-yt-app-drawer, #guide,',
+        '.ytp-pause-overlay, .ytp-ce-element, .ytp-endscreen-content, .ytp-cards-teaser,',
         'ytm-mobile-topbar-renderer, #header-bar, .mobile-topbar-header, ytm-header-bar,',
         'ytm-app-banner, ytm-upsell-dialog-renderer,',
         'ytm-single-column-watch-next-results-renderer, ytm-item-section-renderer,',
         '.watch-below-the-player, ytm-watch-metadata, .player-size-action-bar { display: none !important; }',
-        'html, body, ytm-app, ytm-watch { background: #000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; height: 100% !important; width: 100% !important; }',
-        '#player-container-id, #player, .player-container, .html5-video-player, #movie_player {',
-        '  position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; max-height: 100vh !important; z-index: 900 !important; background: #000 !important;',
+        'html, body, ytd-app, ytd-watch-flexy, ytm-app, ytm-watch { background: #000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; height: 100% !important; width: 100% !important; }',
+        '#player-container-id, #player, #player-container, #player-container-outer, #player-container-inner,',
+        '.player-container, .html5-video-player, #movie_player {',
+        '  position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important;',
+        '  max-width: 100vw !important; max-height: 100vh !important; z-index: 900 !important; background: #000 !important; margin: 0 !important;',
         '}',
         '.html5-video-container, video {',
         '  width: 100vw !important; height: 100vh !important; left: 0 !important; top: 0 !important; object-fit: contain !important;',
         '}',
-        'ytm-bottom-sheet-renderer, .bottom-sheet-content, .menu-content, ytm-menu-renderer, tp-yt-paper-dialog, .ytm-dialog-container {',
+        '.ytp-chrome-bottom { width: calc(100vw - 24px) !important; left: 12px !important; }',
+        'ytm-bottom-sheet-renderer, .bottom-sheet-content, .menu-content, ytm-menu-renderer, tp-yt-paper-dialog, .ytm-dialog-container, .ytp-popup {',
         '  z-index: 99999 !important;',
         '}'
       ].join('\n');
       document.head.appendChild(st);
+      try { window.scrollTo(0, 0); } catch (e) {}
     }
-    try { window.scrollTo(0, 0); } catch (e) {}
   }
   window.__ntHideChrome = hideChrome;
 
@@ -694,12 +716,13 @@ private fun buildVideoHookJs(
     var videos = document.querySelectorAll('video');
     if (!videos || videos.length === 0) return null;
     for (var i = 0; i < videos.length; i++) {
-      if (videos[i].src || videos[i].currentSrc || videos[i].duration > 0) {
+      if (videos[i].currentSrc || videos[i].src || videos[i].duration > 0) {
         return videos[i];
       }
     }
     return videos[0];
   }
+  window.__ntPickMainVideo = pickMainVideo;
 
   function applyVolumeToVideo(v, tryResumeCtx) {
     if (!v) return;
@@ -711,10 +734,11 @@ private fun buildVideoHookJs(
       var node = audioNodes.get(v);
       if (node && node.gain && audioCtx) {
         try {
-          node.gain.gain.setTargetAtTime(desiredVol, audioCtx.currentTime, 0.02);
-        } catch (e) {
-          node.gain.gain.value = desiredVol;
-        }
+          var now = audioCtx.currentTime;
+          node.gain.gain.cancelScheduledValues(now);
+          node.gain.gain.setValueAtTime(desiredVol, now);
+        } catch (e) {}
+        node.gain.gain.value = desiredVol;
         if (v.muted !== shouldMute) v.muted = shouldMute;
       } else {
         if (v.muted !== shouldMute) v.muted = shouldMute;
@@ -791,7 +815,7 @@ private fun buildVideoHookJs(
       if (cur > 0) window.__ntLastGoodTime = cur;
       var playing = (typeof forcePlaying === 'boolean')
         ? forcePlaying
-        : (!v.paused && !v.ended && v.readyState >= 2);
+        : (!v.paused && !v.ended);
       if (playing === lastReportedPlaying && Math.abs(cur - lastReportedTime) < 0.08 && typeof forcePlaying !== 'boolean') {
         return;
       }
@@ -801,9 +825,11 @@ private fun buildVideoHookJs(
     } catch (e) {}
   }
 
+  var lastSubtitlesAppliedKey = '';
   function bindVideo(v) {
     if (!v || boundVideos.has(v)) return;
     boundVideos.add(v);
+    lastSubtitlesAppliedKey = '';
     applyVolumeToVideo(v, false);
     window.__ntApplyRate();
 
@@ -811,8 +837,9 @@ private fun buildVideoHookJs(
       if (window.NTBridge && isFinite(v.duration) && v.duration > 0) {
         window.NTBridge.onReady(v.duration);
       }
+      attachGainNode(v);
       applyVolumeToVideo(v, false);
-      if (window.__ntTargetQuality) window.__ntSetQuality(window.__ntTargetQuality);
+      applySubtitles(true);
       reportQualities();
       sendState(v);
     });
@@ -820,7 +847,6 @@ private fun buildVideoHookJs(
       window.__ntUserPaused = false;
       resumeAudioCtx();
       applyVolumeToVideo(v, true);
-      if (window.__ntTargetQuality) window.__ntSetQuality(window.__ntTargetQuality);
       sendState(v, true);
     });
     v.addEventListener('playing', function() {
@@ -833,10 +859,6 @@ private fun buildVideoHookJs(
     });
     v.addEventListener('pause', function() { sendState(v, false); });
     v.addEventListener('ended', function() { sendState(v, false); });
-    v.addEventListener('waiting', function() { sendState(v, false); });
-    v.addEventListener('stalled', function() { sendState(v, false); });
-    v.addEventListener('emptied', function() { sendState(v, false); });
-    v.addEventListener('seeking', function() { sendState(v, false); });
     v.addEventListener('seeked', function() { sendState(v); });
   }
 
@@ -855,6 +877,7 @@ private fun buildVideoHookJs(
   function onViewportChange() {
     hideChrome();
     resumeAudioCtx();
+    try { window.scrollTo(0, 0); } catch (e) {}
   }
   window.addEventListener('orientationchange', onViewportChange);
   window.addEventListener('resize', onViewportChange);
@@ -868,8 +891,9 @@ private fun buildVideoHookJs(
     }
   });
 
-  function applySubtitles() {
+  function applySubtitles(forceModuleCall) {
     var enabled = !!window.__ntSubtitlesEnabled;
+    var key = enabled ? '1' : '0';
     var st = document.getElementById('nt-hide-captions');
     if (!enabled) {
       if (!st && document.head) {
@@ -882,35 +906,34 @@ private fun buildVideoHookJs(
         ].join('\n');
         document.head.appendChild(st);
       }
-      var videos = document.querySelectorAll('video');
-      for (var i = 0; i < videos.length; i++) {
-        try {
-          var tracks = videos[i].textTracks;
-          if (tracks) {
-            for (var j = 0; j < tracks.length; j++) {
-              tracks[j].mode = 'disabled';
+      if (forceModuleCall || lastSubtitlesAppliedKey !== key) {
+        var videos = document.querySelectorAll('video');
+        for (var i = 0; i < videos.length; i++) {
+          try {
+            var tracks = videos[i].textTracks;
+            if (tracks) {
+              for (var j = 0; j < tracks.length; j++) {
+                tracks[j].mode = 'disabled';
+              }
             }
-          }
-        } catch (e) {}
-      }
-      var mp = getMoviePlayer();
-      if (mp) {
-        try { if (typeof mp.unloadModule === 'function') { mp.unloadModule('captions'); mp.unloadModule('cc'); } } catch (e) {}
-        try { if (typeof mp.setOption === 'function') mp.setOption('captions', 'track', {}); } catch (e) {}
-      }
-      var ccBtn = document.querySelector('.ytp-subtitles-button[aria-pressed="true"], button[aria-label*="Subtitles"][aria-pressed="true"], button[aria-label*="Субтитры"][aria-pressed="true"]');
-      if (ccBtn) {
-        try { ccBtn.click(); } catch (e) {}
+          } catch (e) {}
+        }
+        var mp = getMoviePlayer();
+        if (mp) {
+          try { if (typeof mp.unloadModule === 'function') { mp.unloadModule('captions'); mp.unloadModule('cc'); } } catch (e) {}
+          try { if (typeof mp.setOption === 'function') mp.setOption('captions', 'track', {}); } catch (e) {}
+        }
       }
     } else if (st && st.parentNode) {
       st.parentNode.removeChild(st);
     }
+    lastSubtitlesAppliedKey = key;
   }
-  window.__ntApplySubtitles = applySubtitles;
+  window.__ntApplySubtitles = function() { applySubtitles(true); };
 
   function scanAndSync() {
     hideChrome();
-    applySubtitles();
+    applySubtitles(false);
     var main = pickMainVideo();
     if (main) {
       bindVideo(main);
@@ -924,11 +947,18 @@ private fun buildVideoHookJs(
     reportQualities();
   }
 
-  var observer = new MutationObserver(scanAndSync);
+  var observerTimer = null;
+  var observer = new MutationObserver(function() {
+    if (observerTimer) return;
+    observerTimer = setTimeout(function() {
+      observerTimer = null;
+      scanAndSync();
+    }, 300);
+  });
   if (document.documentElement) {
     observer.observe(document.documentElement, { childList: true, subtree: true });
   }
-  setInterval(scanAndSync, 250);
+  setInterval(scanAndSync, 300);
   scanAndSync();
 })();
 """.trimIndent()
