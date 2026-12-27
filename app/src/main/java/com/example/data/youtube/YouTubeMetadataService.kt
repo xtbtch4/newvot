@@ -1,9 +1,11 @@
 package com.example.data.youtube
 
+import com.example.data.model.SubscribedChannel
 import com.example.data.model.VideoChapter
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoDetails
 import com.example.data.model.VideoItem
+import com.example.data.model.YouTubeAccount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -213,6 +215,101 @@ class YouTubeMetadataService(private val httpClient: OkHttpClient) {
         Result.failure(lastError ?: IllegalStateException("Серверы поиска временно недоступны"))
     }
 
+    suspend fun fetchAccountProfile(): YouTubeAccount? = withContext(Dispatchers.IO) {
+        if (!YouTubeAuthHelper.hasSessionCookies()) return@withContext null
+        runCatching {
+            val payload = innertubePayload().toString()
+            val root = postInnertube("/youtubei/v1/account/account_menu?prettyPrint=false", payload)
+            val header = findFirstObjectByKey(root, "activeAccountHeaderRenderer")
+            val name = extractRunsText(header?.optJSONObject("accountName"))
+            val handle = extractRunsText(header?.optJSONObject("channelHandle"))
+                .ifBlank { extractRunsText(header?.optJSONObject("email")) }
+            val thumbs = header?.optJSONObject("accountPhoto")?.optJSONArray("thumbnails")
+            val avatar = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
+            YouTubeAccount(
+                isSignedIn = true,
+                displayName = name.ifBlank { "Аккаунт YouTube" },
+                handle = handle,
+                avatarUrl = avatar
+            )
+        }.getOrElse {
+            YouTubeAccount(isSignedIn = true, displayName = "Аккаунт YouTube")
+        }
+    }
+
+    suspend fun fetchAccountSubscriptions(): List<SubscribedChannel> = withContext(Dispatchers.IO) {
+        if (!YouTubeAuthHelper.hasSessionCookies()) return@withContext emptyList()
+        runCatching {
+            val payload = innertubePayload()
+                .put("browseId", "FEchannels")
+                .toString()
+            val root = postInnertube("/youtubei/v1/browse?prettyPrint=false", payload)
+            val channels = mutableListOf<SubscribedChannel>()
+            val seen = HashSet<String>()
+            collectChannelRenderers(root, channels, seen, maxCount = 60)
+            channels
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchAccountSubscriptionsFeed(hideShorts: Boolean): List<VideoItem> =
+        withContext(Dispatchers.IO) {
+            if (!YouTubeAuthHelper.hasSessionCookies()) return@withContext emptyList()
+            runCatching {
+                val payload = innertubePayload()
+                    .put("browseId", "FEsubscriptions")
+                    .toString()
+                val root = postInnertube("/youtubei/v1/browse?prettyPrint=false", payload)
+                val out = mutableListOf<VideoItem>()
+                val seen = HashSet<String>()
+                collectVideoRenderers(root, out, seen, hideShorts, maxCount = 30)
+                out
+            }.getOrDefault(emptyList())
+        }
+
+    private fun collectChannelRenderers(
+        node: Any?,
+        out: MutableList<SubscribedChannel>,
+        seen: MutableSet<String>,
+        maxCount: Int
+    ) {
+        if (out.size >= maxCount || node == null) return
+        when (node) {
+            is JSONObject -> {
+                val cr = node.optJSONObject("channelRenderer")
+                    ?: node.optJSONObject("gridChannelRenderer")
+                if (cr != null) {
+                    val channelId = cr.optString("channelId")
+                        .ifBlank {
+                            cr.optJSONObject("navigationEndpoint")
+                                ?.optJSONObject("browseEndpoint")
+                                ?.optString("browseId").orEmpty()
+                        }
+                    val name = extractRunsText(cr.optJSONObject("title"))
+                    val thumbs = cr.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                    val rawAvatar = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
+                    val avatar = if (rawAvatar.startsWith("//")) "https:$rawAvatar" else rawAvatar
+                    if (channelId.isNotBlank() && name.isNotBlank() && seen.add(channelId)) {
+                        out += SubscribedChannel(
+                            channelId = channelId,
+                            name = name,
+                            avatarUrl = avatar
+                        )
+                    }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectChannelRenderers(node.opt(keys.next()), out, seen, maxCount)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectChannelRenderers(node.opt(i), out, seen, maxCount)
+                }
+            }
+        }
+    }
+
     private fun innertubePayload(): JSONObject = JSONObject().put(
         "context",
         JSONObject().put(
@@ -226,16 +323,19 @@ class YouTubeMetadataService(private val httpClient: OkHttpClient) {
     )
 
     private fun postInnertube(path: String, jsonBody: String): JSONObject {
-        val req = Request.Builder()
+        val builder = Request.Builder()
             .url("https://www.youtube.com$path")
             .post(jsonBody.toRequestBody(jsonMediaType))
             .header("User-Agent", DESKTOP_UA)
             .header("Origin", "https://www.youtube.com")
             .header("Referer", "https://www.youtube.com/")
             .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
-            .build()
 
-        httpClient.newCall(req).execute().use { response ->
+        YouTubeAuthHelper.buildAuthHeaders().forEach { (k, v) ->
+            builder.header(k, v)
+        }
+
+        httpClient.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) error("YouTube HTTP ${response.code}")
             return JSONObject(response.body?.string().orEmpty())
         }

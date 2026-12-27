@@ -42,6 +42,14 @@ data class SubscribedChannel(
 )
 
 @Immutable
+data class YouTubeAccount(
+    val isSignedIn: Boolean = false,
+    val displayName: String = "",
+    val handle: String = "",
+    val avatarUrl: String = ""
+)
+
+@Immutable
 data class SponsorSegment(
     val uuid: String,
     val startSeconds: Double,
@@ -238,6 +246,7 @@ sealed interface OverlayScreen {
     data object None : OverlayScreen
     data object Search : OverlayScreen
     data object Settings : OverlayScreen
+    data object AccountLogin : OverlayScreen
     data class Channel(val channelId: String, val name: String, val avatarUrl: String) : OverlayScreen
 }
 

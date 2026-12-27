@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -66,6 +67,7 @@ import com.example.R
 import com.example.data.model.AppSettings
 import com.example.data.model.ThemeMode
 import com.example.data.model.VotLanguage
+import com.example.data.model.YouTubeAccount
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 
@@ -78,6 +80,11 @@ fun SettingsScreen(
     onClearHistory: () -> Unit,
     onClearSearchHistory: () -> Unit,
     onBack: () -> Unit,
+    account: YouTubeAccount = YouTubeAccount(),
+    isSyncingAccount: Boolean = false,
+    onSignInAccount: () -> Unit = {},
+    onSyncAccount: () -> Unit = {},
+    onSignOutAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -154,6 +161,70 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // YouTube Account section
+                item {
+                    SettingsSectionCard(
+                        icon = Icons.Rounded.AccountCircle,
+                        title = "Аккаунт YouTube"
+                    ) {
+                        if (account.isSignedIn) {
+                            Text(
+                                text = buildString {
+                                    append(account.displayName.ifBlank { "Аккаунт YouTube" })
+                                    if (account.handle.isNotBlank()) append(" • ${account.handle}")
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Сессия активна — персонализированная лента, подписки и история синхронизируются.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusSuccess
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onSyncAccount,
+                                    enabled = !isSyncingAccount,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text(if (isSyncingAccount) "Синхронизация…" else "Синхронизировать")
+                                }
+                                OutlinedButton(
+                                    onClick = onSignOutAccount,
+                                    shape = MaterialTheme.shapes.small,
+                                    border = BorderStroke(1.dp, StatusError.copy(alpha = 0.5f)),
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("Выйти", color = StatusError)
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Привяжите свой аккаунт Google/YouTube как в NewTube, чтобы получить свои подписки, рекомендации и историю.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = onSignInAccount,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary
+                                ),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_sign_in_youtube_button")
+                            ) {
+                                Icon(Icons.Rounded.AccountCircle, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Войти в аккаунт YouTube")
+                            }
+                        }
+                    }
+                }
+
                 // Appearance / Theme section
                 item {
                     SettingsSectionCard(

@@ -13,6 +13,7 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -77,29 +78,71 @@ class YouTubePlayerController {
     }
 
     fun pause() {
-        eval("try { window.__ntUserPaused = true; var v = document.querySelector('video'); if (v) v.pause(); } catch(e) {}")
+        eval("try { window.__ntUserPaused = true; var mp = document.getElementById('movie_player'); if (mp && mp.pauseVideo) mp.pauseVideo(); var v = document.querySelector('video'); if (v) v.pause(); } catch(e) {}")
     }
 
     fun play() {
-        eval("try { window.__ntUserPaused = false; var v = document.querySelector('video'); if (v) { if (window.__ntResumeAudioCtx) window.__ntResumeAudioCtx(); var p = v.play(); if (p && p.catch) p.catch(function(){}); } } catch(e) {}")
+        eval(
+            """
+            try {
+              window.__ntUserPaused = false;
+              if (window.__ntResumeAudioCtx) window.__ntResumeAudioCtx();
+              var mp = document.getElementById('movie_player');
+              if (mp && mp.playVideo) { try { mp.playVideo(); } catch(e) {} }
+              var v = document.querySelector('video');
+              if (v) { var p = v.play(); if (p && p.catch) p.catch(function(){}); }
+            } catch(e) {}
+            """.trimIndent()
+        )
     }
 
     fun seekTo(seconds: Double) {
         val target = seconds.coerceAtLeast(0.0)
-        eval("try { var v = document.querySelector('video'); if (v) v.currentTime = $target; } catch(e) {}")
+        eval(
+            """
+            try {
+              var v = document.querySelector('video');
+              if (v) v.currentTime = $target;
+              var mp = document.getElementById('movie_player');
+              if (mp && mp.seekTo) { try { mp.seekTo($target, true); } catch(e) {} }
+            } catch(e) {}
+            """.trimIndent()
+        )
     }
 
-    fun resumeAfterFullscreenExit(shouldResume: Boolean) {
-        val js = """
+    /**
+     * Robust recovery after exiting fullscreen on Android Chromium WebView:
+     *  - Exits document.fullscreenElement if still active so YouTube doesn't stay stuck
+     *  - Resumes WebView timers & AudioContext (suspended AudioContext freezes <video> clocks!)
+     *  - Tries both movie_player.playVideo() and video.play() at staggered intervals
+     *  - If playback is still frozen/dead after ~1.3s (and user didn't pause), triggers a clean
+     *    one-shot reload at the exact last good timestamp via NTBridge.onRequestReload().
+     */
+    fun recoverAfterFullscreenExit() {
+        val wv = webView ?: return
+        wv.post {
+            wv.onResume()
+            wv.resumeTimers()
+        }
+        val attemptJs = """
             (function(){
               try {
+                if (document.fullscreenElement && document.exitFullscreen) {
+                  document.exitFullscreen().catch(function(){});
+                } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+                  document.webkitExitFullscreen();
+                }
                 if (window.__ntHideChrome) window.__ntHideChrome();
+                if (window.__ntResumeAudioCtx) window.__ntResumeAudioCtx();
                 if (window.__ntApplyVolume) window.__ntApplyVolume(true);
                 if (window.__ntApplyRate) window.__ntApplyRate();
-                if ($shouldResume && !window.__ntUserPaused) {
+                if (!window.__ntUserPaused) {
+                  var mp = document.getElementById('movie_player');
+                  if (mp && typeof mp.playVideo === 'function') {
+                    try { mp.playVideo(); } catch(e) {}
+                  }
                   var v = document.querySelector('video');
-                  if (v && v.paused && !v.ended) {
-                    if (window.__ntResumeAudioCtx) window.__ntResumeAudioCtx();
+                  if (v && !v.ended) {
                     var p = v.play();
                     if (p && p.catch) p.catch(function(){});
                   }
@@ -107,9 +150,55 @@ class YouTubePlayerController {
               } catch(e) {}
             })();
         """.trimIndent()
-        webView?.postDelayed({ webView?.onResume(); webView?.resumeTimers(); eval(js) }, 80)
-        webView?.postDelayed({ eval(js) }, 260)
-        webView?.postDelayed({ eval(js) }, 600)
+
+        val watchCheckJs = """
+            (function(){
+              try {
+                if (window.__ntUserPaused) return;
+                var v = document.querySelector('video');
+                var t = (window.__ntLastGoodTime && isFinite(window.__ntLastGoodTime)) ? window.__ntLastGoodTime : 0;
+                if (!v || v.readyState === 0 || v.error) {
+                  if (window.NTBridge && window.NTBridge.onRequestReload) {
+                    window.NTBridge.onRequestReload(t);
+                  }
+                  return;
+                }
+                if (v.paused && !v.ended) {
+                  if (window.__ntResumeAudioCtx) window.__ntResumeAudioCtx();
+                  var mp = document.getElementById('movie_player');
+                  if (mp && typeof mp.playVideo === 'function') {
+                    try { mp.playVideo(); } catch(e) {}
+                  }
+                  var p = v.play();
+                  if (p && p.then) {
+                    p.catch(function() {
+                      if (window.NTBridge && window.NTBridge.onRequestReload) {
+                        window.NTBridge.onRequestReload(isFinite(v.currentTime) && v.currentTime > 0 ? v.currentTime : t);
+                      }
+                    });
+                  }
+                }
+                // Check if time actually advances over next 700ms
+                var beforeT = isFinite(v.currentTime) ? v.currentTime : 0;
+                setTimeout(function() {
+                  if (window.__ntUserPaused) return;
+                  var vv = document.querySelector('video');
+                  if (!vv || vv.ended) return;
+                  var afterT = isFinite(vv.currentTime) ? vv.currentTime : 0;
+                  if (vv.paused || Math.abs(afterT - beforeT) < 0.05) {
+                    var resumeAt = Math.max(afterT, window.__ntLastGoodTime || 0);
+                    if (window.NTBridge && window.NTBridge.onRequestReload) {
+                      window.NTBridge.onRequestReload(resumeAt);
+                    }
+                  }
+                }, 700);
+              } catch(e) {}
+            })();
+        """.trimIndent()
+
+        wv.postDelayed({ eval(attemptJs) }, 120)
+        wv.postDelayed({ eval(attemptJs) }, 400)
+        wv.postDelayed({ eval(watchCheckJs) }, 900)
     }
 
     fun exitFullscreen() {
@@ -156,12 +245,9 @@ fun applyImmersiveMode(activity: Activity?, enterFullscreen: Boolean) {
 
 /**
  * Plays YouTube videos directly via m.youtube.com inside WebView to avoid iframe Error 152-4.
- * Fixes Android WebView limitations:
- *  - Controls original audio smoothly 0%..100% via Web Audio API GainNode (since HTMLMediaElement.volume
- *    is read-only on Android Chromium) with hard mute at 0% as fallback.
- *  - Exposes YouTube movie_player quality levels and switching via NTBridge.
- *  - Properly implements WebChromeClient.onShowCustomView / onHideCustomView for true immersive
- *    fullscreen (no status bar / navigation bar) and reliably resumes video playback upon exit.
+ * Shares cookies with Android's CookieManager so signed-in YouTube accounts personalize playback.
+ * Includes Web Audio GainNode volume control, movie_player quality picker, true immersive
+ * fullscreen, and automatic playback recovery (with one-shot timestamp reload) on fullscreen exit.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -171,7 +257,7 @@ fun YouTubeWebPlayer(
     volumeFraction: Float,
     playbackSpeed: Float,
     isAppFullscreen: Boolean,
-    onFullscreenChange: (Boolean) -> Unit,
+    onFullscreenChange: (isFullscreen: Boolean, isCustomView: Boolean) -> Unit,
     onQualitiesUpdated: (qualities: List<String>, activeQuality: String) -> Unit,
     onTimeUpdate: (currentSeconds: Double, durationSeconds: Double, isPlaying: Boolean) -> Unit,
     onPlayerReady: (durationSeconds: Double) -> Unit,
@@ -196,9 +282,9 @@ fun YouTubeWebPlayer(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
-    var wasPlayingBeforeFs by remember { mutableStateOf(true) }
-    var lastPlayingState by remember { mutableStateOf(false) }
     var hostActivity by remember { mutableStateOf<Activity?>(null) }
+    var lastReloadAtMs by remember { mutableStateOf(0L) }
+    var prevAppFullscreen by remember { mutableStateOf(false) }
 
     val safeVideoId = remember(videoId) {
         videoId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(11)
@@ -224,8 +310,8 @@ fun YouTubeWebPlayer(
                 customViewCallback = null
             }
             applyImmersiveMode(act, false)
-            latestFullscreenChange(false)
-            controller.resumeAfterFullscreenExit(shouldResume = wasPlayingBeforeFs)
+            latestFullscreenChange(false, false)
+            controller.recoverAfterFullscreenExit()
         }
     }
 
@@ -258,15 +344,16 @@ fun YouTubeWebPlayer(
         }
     }
 
-    // Handle app-driven fullscreen button toggle cleanly
+    // Handle app-driven fullscreen button transitions cleanly
     LaunchedEffect(isAppFullscreen) {
         val act = hostActivity
         if (customView == null) {
             applyImmersiveMode(act, isAppFullscreen)
-            if (!isAppFullscreen) {
-                controller.resumeAfterFullscreenExit(shouldResume = lastPlayingState)
+            if (prevAppFullscreen && !isAppFullscreen) {
+                controller.recoverAfterFullscreenExit()
             }
         }
+        prevAppFullscreen = isAppFullscreen
     }
 
     DisposableEffect(Unit) {
@@ -309,6 +396,11 @@ fun YouTubeWebPlayer(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 setBackgroundColor(AndroidColor.BLACK)
+                runCatching {
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(this, true)
+                }
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
@@ -327,7 +419,6 @@ fun YouTubeWebPlayer(
                             callback?.onCustomViewHidden()
                             return
                         }
-                        wasPlayingBeforeFs = lastPlayingState
                         customView = view
                         customViewCallback = callback
                         view.setBackgroundColor(AndroidColor.BLACK)
@@ -340,7 +431,7 @@ fun YouTubeWebPlayer(
                             )
                         )
                         applyImmersiveMode(activity, true)
-                        latestFullscreenChange(true)
+                        latestFullscreenChange(true, true)
                     }
 
                     override fun onHideCustomView() {
@@ -354,9 +445,7 @@ fun YouTubeWebPlayer(
                     ): Boolean {
                         val url = request?.url ?: return true
                         val scheme = url.scheme.orEmpty()
-                        if (scheme != "https" && scheme != "http") {
-                            return true
-                        }
+                        if (scheme != "https" && scheme != "http") return true
                         val host = url.host.orEmpty()
                         return !(host.contains("youtube.com") ||
                             host.contains("youtu.be") ||
@@ -368,18 +457,12 @@ fun YouTubeWebPlayer(
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                         super.onPageStarted(view, url, favicon)
-                        view?.evaluateJavascript(
-                            buildVideoHookJs(latestVolume, latestSpeed),
-                            null
-                        )
+                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed), null)
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        view?.evaluateJavascript(
-                            buildVideoHookJs(latestVolume, latestSpeed),
-                            null
-                        )
+                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed), null)
                     }
 
                     override fun doUpdateVisitedHistory(
@@ -388,10 +471,7 @@ fun YouTubeWebPlayer(
                         isReload: Boolean
                     ) {
                         super.doUpdateVisitedHistory(view, url, isReload)
-                        view?.evaluateJavascript(
-                            buildVideoHookJs(latestVolume, latestSpeed),
-                            null
-                        )
+                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed), null)
                     }
                 }
                 addJavascriptInterface(
@@ -408,7 +488,6 @@ fun YouTubeWebPlayer(
                         @JavascriptInterface
                         fun onTimeUpdate(current: Double, duration: Double, playing: Boolean) {
                             mainHandler.post {
-                                lastPlayingState = playing
                                 latestTimeUpdate(current, duration, playing)
                             }
                         }
@@ -427,6 +506,26 @@ fun YouTubeWebPlayer(
                                     latestQualities(list, currentQuality)
                                 } catch (_: Throwable) {
                                 }
+                            }
+                        }
+
+                        @JavascriptInterface
+                        fun onRequestReload(resumeSeconds: Double) {
+                            mainHandler.post {
+                                val now = System.currentTimeMillis()
+                                // Guard against rapid reload loops
+                                if (now - lastReloadAtMs < 4000L) return@post
+                                lastReloadAtMs = now
+                                val wv = webViewRef ?: return@post
+                                val vid = (wv.tag as? String).orEmpty()
+                                if (vid.isEmpty()) return@post
+                                val sec = resumeSeconds.toInt().coerceAtLeast(0)
+                                val reloadUrl = if (sec > 1) {
+                                    "https://m.youtube.com/watch?v=$vid&t=${sec}s&autoplay=1"
+                                } else {
+                                    "https://m.youtube.com/watch?v=$vid&autoplay=1"
+                                }
+                                wv.loadUrl(reloadUrl)
                             }
                         }
 
@@ -457,9 +556,10 @@ fun YouTubeWebPlayer(
 
 /**
  * Same-origin HTML5 <video> hook for m.youtube.com.
- * Uses Web Audio API GainNode to achieve real 0%..100% volume control on Android WebView
- * (where HTMLMediaElement.volume is read-only), keeps YouTube's quality bottom sheets usable,
- * and exposes movie_player quality levels + switching to NTBridge.
+ * Uses Web Audio API GainNode for 0%..100% volume control on Android WebView,
+ * keeps AudioContext resumed across fullscreen/orientation changes so video clock never stalls,
+ * tracks __ntLastGoodTime for zero-loss recovery reload if Chromium freezes on fullscreen exit,
+ * and exposes movie_player quality levels & switching.
  */
 private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String {
     val vol = initialVolume.coerceIn(0f, 1f)
@@ -480,6 +580,7 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
   window.__ntHookInstalled = true;
   window.__ntUserPaused = false;
   window.__ntTargetQuality = null;
+  window.__ntLastGoodTime = 0;
 
   var boundVideos = new WeakSet();
   var audioNodes = new WeakMap();
@@ -501,14 +602,14 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
   function resumeAudioCtx() {
     var ctx = ensureAudioCtx();
     if (!ctx) return;
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       try {
         ctx.resume().then(function() {
           var v = pickMainVideo();
           if (v) attachGainNode(v);
         }).catch(function(){});
       } catch (e) {}
-    } else if (ctx.state === 'running') {
+    } else {
       var v = pickMainVideo();
       if (v) attachGainNode(v);
     }
@@ -520,7 +621,6 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
     var ctx = ensureAudioCtx();
     if (!ctx || ctx.state !== 'running') return;
     try {
-      // Only wrap same-origin blob:/MSE streams (YouTube uses MSE blob:https://m.youtube.com/...)
       var srcUrl = v.currentSrc || v.src || '';
       if (srcUrl && srcUrl.indexOf('http') === 0 && srcUrl.indexOf(location.origin) !== 0 && !v.crossOrigin) {
         return;
@@ -533,9 +633,7 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
       source.connect(gain);
       gain.connect(ctx.destination);
       audioNodes.set(v, { source: source, gain: gain });
-    } catch (e) {
-      // Fallback safely to muted / volume property
-    }
+    } catch (e) {}
   }
 
   function hideChrome() {
@@ -586,10 +684,7 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
       var target = (typeof window.__ntTargetVol === 'number') ? window.__ntTargetVol : 1;
       var shouldMute = !!window.__ntTargetMuted || target <= 0.005;
       var desiredVol = shouldMute ? 0 : Math.max(0, Math.min(1, target));
-
-      if (tryResumeCtx) {
-        resumeAudioCtx();
-      }
+      if (tryResumeCtx) resumeAudioCtx();
       var node = audioNodes.get(v);
       if (node && node.gain && audioCtx) {
         try {
@@ -597,7 +692,6 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
         } catch (e) {
           node.gain.gain.value = desiredVol;
         }
-        // Keep element unmuted when using GainNode so audio flows through Web Audio
         if (v.muted !== shouldMute) v.muted = shouldMute;
       } else {
         if (v.muted !== shouldMute) v.muted = shouldMute;
@@ -605,7 +699,6 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
           try { v.volume = desiredVol; } catch (e) {}
         }
       }
-
       var mp = getMoviePlayer();
       if (mp && typeof mp.setVolume === 'function') {
         try {
@@ -642,19 +735,11 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
     if (!mp) return;
     try {
       if (!q || q === 'auto') {
-        if (typeof mp.setPlaybackQualityRange === 'function') {
-          mp.setPlaybackQualityRange('tiny', 'highres');
-        }
-        if (typeof mp.setPlaybackQuality === 'function') {
-          mp.setPlaybackQuality('auto');
-        }
+        if (typeof mp.setPlaybackQualityRange === 'function') mp.setPlaybackQualityRange('tiny', 'highres');
+        if (typeof mp.setPlaybackQuality === 'function') mp.setPlaybackQuality('auto');
       } else {
-        if (typeof mp.setPlaybackQualityRange === 'function') {
-          mp.setPlaybackQualityRange(q, q);
-        }
-        if (typeof mp.setPlaybackQuality === 'function') {
-          mp.setPlaybackQuality(q);
-        }
+        if (typeof mp.setPlaybackQualityRange === 'function') mp.setPlaybackQualityRange(q, q);
+        if (typeof mp.setPlaybackQuality === 'function') mp.setPlaybackQuality(q);
       }
     } catch (e) {}
     reportQualities();
@@ -680,6 +765,7 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
     try {
       var cur = isFinite(v.currentTime) ? v.currentTime : 0;
       var dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+      if (cur > 0) window.__ntLastGoodTime = cur;
       var playing = (typeof forcePlaying === 'boolean')
         ? forcePlaying
         : (!v.paused && !v.ended && v.readyState >= 2);
@@ -708,12 +794,14 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
       sendState(v);
     });
     v.addEventListener('play', function() {
+      window.__ntUserPaused = false;
       resumeAudioCtx();
       applyVolumeToVideo(v, true);
       if (window.__ntTargetQuality) window.__ntSetQuality(window.__ntTargetQuality);
       sendState(v, true);
     });
     v.addEventListener('playing', function() {
+      window.__ntUserPaused = false;
       resumeAudioCtx();
       attachGainNode(v);
       applyVolumeToVideo(v, true);
@@ -741,11 +829,30 @@ private fun buildVideoHookJs(initialVolume: Float, initialSpeed: Float): String 
   document.addEventListener('touchstart', onGesture, true);
   document.addEventListener('click', onGesture, true);
 
+  function onViewportChange() {
+    hideChrome();
+    resumeAudioCtx();
+  }
+  window.addEventListener('orientationchange', onViewportChange);
+  window.addEventListener('resize', onViewportChange);
+  document.addEventListener('visibilitychange', function() {
+    if (!document.hidden) resumeAudioCtx();
+  });
+  document.addEventListener('fullscreenchange', function() {
+    if (!document.fullscreenElement) {
+      resumeAudioCtx();
+      hideChrome();
+    }
+  });
+
   function scanAndSync() {
     hideChrome();
     var main = pickMainVideo();
     if (main) {
       bindVideo(main);
+      if (audioCtx && audioCtx.state === 'suspended' && !main.paused) {
+        resumeAudioCtx();
+      }
       attachGainNode(main);
       applyVolumeToVideo(main, false);
       sendState(main);

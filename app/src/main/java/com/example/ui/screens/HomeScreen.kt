@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -40,8 +41,10 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.FeedState
 import com.example.data.model.VideoItem
+import com.example.data.model.YouTubeAccount
 import com.example.ui.MainViewModel
 import com.example.ui.components.BrandHeader
+import com.example.ui.components.ChannelAvatar
 import com.example.ui.components.FeedVideoCard
 
 @Composable
@@ -54,6 +57,8 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenVideo: (VideoItem) -> Unit,
     onOpenChannel: (channelId: String, name: String, avatarUrl: String) -> Unit,
+    account: YouTubeAccount = YouTubeAccount(),
+    onOpenAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -102,6 +107,25 @@ fun HomeScreen(
                         contentDescription = stringResource(R.string.nav_settings),
                         tint = MaterialTheme.colorScheme.onBackground
                     )
+                }
+                IconButton(
+                    onClick = onOpenAccount,
+                    modifier = Modifier.testTag("home_account_button")
+                ) {
+                    if (account.isSignedIn && account.avatarUrl.startsWith("https://")) {
+                        ChannelAvatar(
+                            name = account.displayName,
+                            avatarUrl = account.avatarUrl,
+                            size = 26.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountCircle,
+                            contentDescription = "Аккаунт YouTube",
+                            tint = if (account.isSignedIn) MaterialTheme.colorScheme.secondary
+                            else MaterialTheme.colorScheme.onBackground
+                        )
+                    }
                 }
             }
         }

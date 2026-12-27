@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
@@ -58,6 +59,7 @@ import com.example.data.model.DownloadedAudio
 import com.example.data.model.FeedState
 import com.example.data.model.SubscribedChannel
 import com.example.data.model.VideoItem
+import com.example.data.model.YouTubeAccount
 import com.example.ui.components.ChannelAvatar
 import com.example.ui.components.FeedVideoCard
 import com.example.ui.components.VideoCard
@@ -71,6 +73,8 @@ fun SubscriptionsScreen(
     onOpenChannel: (SubscribedChannel) -> Unit,
     onOpenVideo: (VideoItem) -> Unit,
     onOpenSearch: () -> Unit,
+    account: YouTubeAccount = YouTubeAccount(),
+    onSignIn: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -98,13 +102,13 @@ fun SubscriptionsScreen(
             }
         }
 
-        if (channels.isEmpty()) {
+        if (channels.isEmpty() && !account.isSignedIn) {
             EmptyTabState(
                 icon = Icons.Rounded.Subscriptions,
                 title = "Нет подписок",
-                subtitle = "Подпишитесь на любимые каналы прямо на странице видео — новые ролики будут загружаться сюда через RSS без входа в аккаунт.",
-                actionLabel = "Найти каналы",
-                onAction = onOpenSearch
+                subtitle = "Войдите в аккаунт YouTube, чтобы подтянуть все ваши подписки, или подписывайтесь на каналы прямо со страницы видео.",
+                actionLabel = "Войти в YouTube",
+                onAction = onSignIn
             )
         } else {
             LazyRow(
@@ -269,6 +273,11 @@ fun LibraryScreen(
     likedVideos: List<VideoItem>,
     onOpenVideo: (VideoItem) -> Unit,
     onOpenSettings: () -> Unit,
+    account: YouTubeAccount = YouTubeAccount(),
+    isSyncingAccount: Boolean = false,
+    onSignIn: () -> Unit = {},
+    onSyncAccount: () -> Unit = {},
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -290,6 +299,92 @@ fun LibraryScreen(
             )
             IconButton(onClick = onOpenSettings) {
                 Icon(Icons.Rounded.Settings, contentDescription = "Настройки")
+            }
+        }
+
+        // YouTube Account Card (like NewTube)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = MaterialTheme.shapes.large,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (account.isSignedIn) {
+                    ChannelAvatar(
+                        name = account.displayName.ifBlank { "YT" },
+                        avatarUrl = account.avatarUrl,
+                        size = 44.dp
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = account.displayName.ifBlank { "Аккаунт YouTube" },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = account.handle.ifBlank { "Синхронизация активна" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onSyncAccount, enabled = !isSyncingAccount) {
+                        if (isSyncingAccount) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Синхронизировать",
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+                    androidx.compose.material3.TextButton(onClick = onSignOut) {
+                        Text("Выйти")
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.AccountCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Аккаунт YouTube",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Войдите для синхронизации подписок и ленты",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = onSignIn,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Войти")
+                    }
+                }
             }
         }
 

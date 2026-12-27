@@ -13,6 +13,7 @@ import com.example.data.model.DownloadedAudio
 import com.example.data.model.SubscribedChannel
 import com.example.data.model.ThemeMode
 import com.example.data.model.VideoItem
+import com.example.data.model.YouTubeAccount
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -93,6 +94,15 @@ class PreferencesStore(private val context: Context) {
 
     val searchHistoryFlow: Flow<List<String>> = decodeListFlow(KEY_SEARCH_HISTORY_JSON) {
         stringsAdapter.fromJson(it).orEmpty()
+    }
+
+    val accountFlow: Flow<YouTubeAccount> = context.newTubeDataStore.data.map { prefs ->
+        YouTubeAccount(
+            isSignedIn = prefs[KEY_ACCOUNT_SIGNED_IN] ?: false,
+            displayName = prefs[KEY_ACCOUNT_NAME].orEmpty(),
+            handle = prefs[KEY_ACCOUNT_HANDLE].orEmpty(),
+            avatarUrl = prefs[KEY_ACCOUNT_AVATAR].orEmpty()
+        )
     }
 
     private fun <T> decodeListFlow(
@@ -260,6 +270,24 @@ class PreferencesStore(private val context: Context) {
         context.newTubeDataStore.edit { it.remove(KEY_SEARCH_HISTORY_JSON) }
     }
 
+    suspend fun saveAccount(account: YouTubeAccount) {
+        context.newTubeDataStore.edit { prefs ->
+            prefs[KEY_ACCOUNT_SIGNED_IN] = account.isSignedIn
+            prefs[KEY_ACCOUNT_NAME] = account.displayName
+            prefs[KEY_ACCOUNT_HANDLE] = account.handle
+            prefs[KEY_ACCOUNT_AVATAR] = account.avatarUrl
+        }
+    }
+
+    suspend fun clearAccount() {
+        context.newTubeDataStore.edit { prefs ->
+            prefs.remove(KEY_ACCOUNT_SIGNED_IN)
+            prefs.remove(KEY_ACCOUNT_NAME)
+            prefs.remove(KEY_ACCOUNT_HANDLE)
+            prefs.remove(KEY_ACCOUNT_AVATAR)
+        }
+    }
+
     private suspend fun updateVideoList(key: Preferences.Key<String>, item: VideoItem, max: Int) {
         context.newTubeDataStore.edit { prefs ->
             val current = decodeVideos(prefs[key])
@@ -304,5 +332,9 @@ class PreferencesStore(private val context: Context) {
         private val KEY_SUBS_JSON = stringPreferencesKey("subs_json")
         private val KEY_DOWNLOADS_JSON = stringPreferencesKey("downloads_json")
         private val KEY_SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
+        private val KEY_ACCOUNT_SIGNED_IN = booleanPreferencesKey("yt_account_signed_in")
+        private val KEY_ACCOUNT_NAME = stringPreferencesKey("yt_account_name")
+        private val KEY_ACCOUNT_HANDLE = stringPreferencesKey("yt_account_handle")
+        private val KEY_ACCOUNT_AVATAR = stringPreferencesKey("yt_account_avatar")
     }
 }

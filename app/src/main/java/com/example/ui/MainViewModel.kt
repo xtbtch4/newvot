@@ -21,8 +21,10 @@ import com.example.data.model.VideoDetails
 import com.example.data.model.VideoItem
 import com.example.data.model.VotState
 import com.example.data.model.WatchPresentation
+import com.example.data.model.YouTubeAccount
 import com.example.data.storage.PreferencesStore
 import com.example.data.vot.VotApiClient
+import com.example.data.youtube.YouTubeAuthHelper
 import com.example.data.youtube.YouTubeMetadataService
 import com.example.data.youtube.YouTubeUrlParser
 import com.example.player.VotAudioEngine
@@ -78,6 +80,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val searchHistory: StateFlow<List<String>> = prefsStore.searchHistoryFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, emptyList()
     )
+    val account: StateFlow<YouTubeAccount> = prefsStore.accountFlow.stateIn(
+        viewModelScope, SharingStarted.Eagerly, YouTubeAccount()
+    )
+
+    private val _isSyncingAccount = MutableStateFlow(false)
+    val isSyncingAccount: StateFlow<Boolean> = _isSyncingAccount.asStateFlow()
 
     // Navigation & Shell
     private val _selectedTab = MutableStateFlow(AppTab.HOME)
@@ -192,6 +200,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isFullscreen = MutableStateFlow(false)
     val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
 
+    private val _isCustomFullscreen = MutableStateFlow(false)
+    val isCustomFullscreen: StateFlow<Boolean> = _isCustomFullscreen.asStateFlow()
+
     val effectiveOriginalVolume: StateFlow<Float> = combine(_audioMix, _votState) { mix, state ->
         val votActive = state is VotState.Ready && mix.votEnabled
         if (votActive && mix.smartDucking) {
@@ -254,6 +265,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _overlayScreen.value = OverlayScreen.Settings
     }
 
+    fun openAccountLogin() {
+        if (_watchPresentation.value == WatchPresentation.EXPANDED) {
+            _watchPresentation.value = WatchPresentation.MINI
+        }
+        _overlayScreen.value = OverlayScreen.AccountLogin
+    }
+
+    fun onAccountLoginSuccess() {
+        _overlayScreen.value = OverlayScreen.None
+        showToast("Аккаунт YouTube привязан — синхронизация…")
+        syncAccount()
+    }
+
+    fun syncAccount() {
+        if (!YouTubeAuthHelper.hasSessionCookies()) {
+            showToast("Войдите в аккаунт YouTube для синхронизации")
+            return
+        }
+        viewModelScope.launch {
+            _isSyncingAccount.value = true
+            val profile = youtubeService.fetchAccountProfile()
+            if (profile != null) {
+                prefsStore.saveAccount(profile)
+            }
+            val remoteSubs = youtubeService.fetchAccountSubscriptions()
+            if (remoteSubs.isNotEmpty()) {
+                val existingIds = subscriptions.value.map { it.channelId }.toSet()
+                remoteSubs.forEach { ch ->
+                    if (ch.channelId !in existingIds) {
+                        prefsStore.toggleSubscription(ch)
+                    }
+                }
+            }
+            loadHomeFeed()
+            refreshSubscriptionsFeed()
+            _isSyncingAccount.value = false
+            showToast(
+                if (remoteSubs.isNotEmpty()) "Синхронизировано каналов: ${remoteSubs.size}"
+                else "Профиль и лента YouTube обновлены"
+            )
+        }
+    }
+
+    fun signOutAccount() {
+        viewModelScope.launch {
+            YouTubeAuthHelper.clearSessionCookies()
+            prefsStore.clearAccount()
+            showToast("Вы вышли из аккаунта YouTube")
+            loadHomeFeed()
+            refreshSubscriptionsFeed()
+        }
+    }
+
     fun openChannel(channelId: String, name: String, avatarUrl: String) {
         if (channelId.isBlank()) return
         if (_watchPresentation.value == WatchPresentation.EXPANDED) {
@@ -297,13 +361,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshSubscriptionsFeed() {
-        val subs = subscriptions.value
-        if (subs.isEmpty()) {
-            _subsFeedState.value = FeedState.Success(emptyList())
-            return
-        }
         viewModelScope.launch {
             _subsFeedState.value = FeedState.Loading
+            if (YouTubeAuthHelper.hasSessionCookies()) {
+                val accountFeed = youtubeService.fetchAccountSubscriptionsFeed(settings.value.hideShorts)
+                if (accountFeed.isNotEmpty()) {
+                    _subsFeedState.value = FeedState.Success(accountFeed)
+                    return@launch
+                }
+            }
+            val subs = subscriptions.value
+            if (subs.isEmpty()) {
+                _subsFeedState.value = FeedState.Success(emptyList())
+                return@launch
+            }
             val items = subs.take(15).map { sub ->
                 async { youtubeService.fetchChannelFeed(sub.channelId, sub.name).take(6) }
             }.awaitAll().flatten().sortedByDescending { it.publishedText }
@@ -717,8 +788,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pendingQuality.value = null
     }
 
-    fun setFullscreen(fullscreen: Boolean) {
+    fun setFullscreen(fullscreen: Boolean, isCustomView: Boolean = false) {
         _isFullscreen.value = fullscreen
+        _isCustomFullscreen.value = fullscreen && isCustomView
     }
 
     fun setPlaybackSpeed(speed: Float) {

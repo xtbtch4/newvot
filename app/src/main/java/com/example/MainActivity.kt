@@ -68,6 +68,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.player.YouTubePlayerController
 import com.example.ui.player.YouTubeWebPlayer
+import com.example.ui.screens.AccountLoginScreen
 import com.example.ui.screens.ChannelScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
@@ -173,6 +174,9 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
     val selectedQuality by viewModel.selectedQuality.collectAsStateWithLifecycle()
     val pendingQuality by viewModel.pendingQuality.collectAsStateWithLifecycle()
     val isFullscreen by viewModel.isFullscreen.collectAsStateWithLifecycle()
+    val isCustomFullscreen by viewModel.isCustomFullscreen.collectAsStateWithLifecycle()
+    val account by viewModel.account.collectAsStateWithLifecycle()
+    val isSyncingAccount by viewModel.isSyncingAccount.collectAsStateWithLifecycle()
 
     val audioBuffering by viewModel.audioEngine.isBuffering.collectAsStateWithLifecycle()
     val audioPlaying by viewModel.audioEngine.isPlaying.collectAsStateWithLifecycle()
@@ -201,7 +205,8 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
     val isMini = watchPresentation == WatchPresentation.MINI && currentVideo != null
     val showBottomChrome = !isExpanded && !isFullscreen &&
         overlayScreen !is OverlayScreen.Search &&
-        overlayScreen !is OverlayScreen.Settings
+        overlayScreen !is OverlayScreen.Settings &&
+        overlayScreen !is OverlayScreen.AccountLogin
 
     Box(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -304,7 +309,12 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                                         onOpenSearch = viewModel::openSearch,
                                         onOpenSettings = viewModel::openSettings,
                                         onOpenVideo = { viewModel.openVideo(it) },
-                                        onOpenChannel = viewModel::openChannel
+                                        onOpenChannel = viewModel::openChannel,
+                                        account = account,
+                                        onOpenAccount = {
+                                            if (account.isSignedIn) viewModel.openSettings()
+                                            else viewModel.openAccountLogin()
+                                        }
                                     )
 
                                     AppTab.SUBSCRIPTIONS -> SubscriptionsScreen(
@@ -315,7 +325,9 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                                             viewModel.openChannel(ch.channelId, ch.name, ch.avatarUrl)
                                         },
                                         onOpenVideo = { viewModel.openVideo(it) },
-                                        onOpenSearch = viewModel::openSearch
+                                        onOpenSearch = viewModel::openSearch,
+                                        account = account,
+                                        onSignIn = viewModel::openAccountLogin
                                     )
 
                                     AppTab.DOWNLOADS -> DownloadsScreen(
@@ -340,7 +352,12 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                                         watchLater = watchLater,
                                         likedVideos = likedVideos,
                                         onOpenVideo = { viewModel.openVideo(it) },
-                                        onOpenSettings = viewModel::openSettings
+                                        onOpenSettings = viewModel::openSettings,
+                                        account = account,
+                                        isSyncingAccount = isSyncingAccount,
+                                        onSignIn = viewModel::openAccountLogin,
+                                        onSyncAccount = viewModel::syncAccount,
+                                        onSignOut = viewModel::signOutAccount
                                     )
                                 }
                             }
@@ -367,6 +384,15 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                                     onSave = viewModel::saveSettings,
                                     onClearHistory = viewModel::clearHistory,
                                     onClearSearchHistory = viewModel::clearSearchHistory,
+                                    onBack = viewModel::closeOverlay,
+                                    account = account,
+                                    isSyncingAccount = isSyncingAccount,
+                                    onSignInAccount = viewModel::openAccountLogin,
+                                    onSyncAccount = viewModel::syncAccount,
+                                    onSignOutAccount = viewModel::signOutAccount
+                                )
+                                OverlayScreen.AccountLogin -> AccountLoginScreen(
+                                    onLoginSuccess = viewModel::onAccountLoginSuccess,
                                     onBack = viewModel::closeOverlay
                                 )
                                 is OverlayScreen.Channel -> ChannelScreen(
@@ -386,7 +412,8 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                     }
 
                     val activeVideo = currentVideo
-                    if (activeVideo != null && isExpanded && !isFullscreen) {
+                    // Keep PlayerScreen mounted during fullscreen so orientation exit never recreates UI nodes
+                    if (activeVideo != null && isExpanded) {
                         val activeChannelId = videoDetails?.channelId?.ifBlank { activeVideo.channelId }
                             ?: activeVideo.channelId
                         val activeChannelName = videoDetails?.channelName?.ifBlank { activeVideo.channelName }
@@ -463,8 +490,10 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
         // so true immersive fullscreen fills 100% edge-to-edge without any status bar gap
         val activeVideo = currentVideo
         if (activeVideo != null) {
+            // Do NOT resize the WebView when WebChromeClient.customView is active —
+            // resizing + reparenting customView simultaneously deadlocks Chromium video on exit!
             val webViewModifier = when {
-                isFullscreen -> Modifier
+                isFullscreen && !isCustomFullscreen -> Modifier
                     .fillMaxSize()
                     .background(Color.Black)
                     .zIndex(10f)
@@ -485,8 +514,8 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                 controller = playerController,
                 volumeFraction = effectiveOriginalVolume,
                 playbackSpeed = audioMix.playbackSpeed,
-                isAppFullscreen = isFullscreen,
-                onFullscreenChange = viewModel::setFullscreen,
+                isAppFullscreen = isFullscreen && !isCustomFullscreen,
+                onFullscreenChange = { fs, isCustom -> viewModel.setFullscreen(fs, isCustom) },
                 onQualitiesUpdated = viewModel::onQualitiesUpdated,
                 onTimeUpdate = viewModel::onPlayerTimeUpdate,
                 onPlayerReady = viewModel::onPlayerReady,
