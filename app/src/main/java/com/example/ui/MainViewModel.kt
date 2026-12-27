@@ -830,6 +830,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLiveVoice(enabled: Boolean) {
         _liveVoiceEnabled.value = enabled
+        viewModelScope.launch {
+            prefsStore.saveSettings(settings.value.copy(liveVoice = enabled))
+        }
+    }
+
+    fun setAudioProxyEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.saveSettings(settings.value.copy(audioProxyEnabled = enabled))
+            showToast(
+                if (enabled) "Прокси аудиопотока включён"
+                else "Прокси аудиопотока выключен"
+            )
+        }
+    }
+
+    fun persistMixVolumes() {
+        val mix = _audioMix.value
+        viewModelScope.launch {
+            prefsStore.saveSettings(
+                settings.value.copy(
+                    originalVolume = mix.originalVolume,
+                    duckingLevel = mix.duckingLevel,
+                    translationVolume = mix.translationVolume
+                )
+            )
+        }
     }
 
     fun setThemeMode(mode: com.example.data.model.ThemeMode) {

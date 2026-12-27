@@ -62,6 +62,7 @@ class PreferencesStore(private val context: Context) {
             hideShorts = prefs[KEY_HIDE_SHORTS] ?: true,
             workerBaseUrl = prefs[KEY_WORKER_URL]?.ifBlank { AppSettings.DEFAULT_VOT_BASE_URL }
                 ?: AppSettings.DEFAULT_VOT_BASE_URL,
+            audioProxyEnabled = prefs[KEY_AUDIO_PROXY] ?: false,
             yandexOAuthToken = prefs[KEY_YANDEX_OAUTH] ?: "",
             customHmacKey = prefs[KEY_HMAC_KEY]?.ifBlank { AppSettings.DEFAULT_HMAC_KEY }
                 ?: AppSettings.DEFAULT_HMAC_KEY,
@@ -130,6 +131,7 @@ class PreferencesStore(private val context: Context) {
             prefs[KEY_HIDE_SHORTS] = settings.hideShorts
             prefs[KEY_WORKER_URL] = settings.workerBaseUrl.trim()
                 .ifBlank { AppSettings.DEFAULT_VOT_BASE_URL }
+            prefs[KEY_AUDIO_PROXY] = settings.audioProxyEnabled
             prefs[KEY_YANDEX_OAUTH] = settings.yandexOAuthToken.trim()
             prefs[KEY_HMAC_KEY] = settings.customHmacKey.trim()
                 .ifBlank { AppSettings.DEFAULT_HMAC_KEY }
@@ -322,6 +324,7 @@ class PreferencesStore(private val context: Context) {
         private val KEY_DEARROW = booleanPreferencesKey("dearrow_enabled")
         private val KEY_HIDE_SHORTS = booleanPreferencesKey("hide_shorts")
         private val KEY_WORKER_URL = stringPreferencesKey("worker_base_url")
+        private val KEY_AUDIO_PROXY = booleanPreferencesKey("audio_proxy_enabled")
         private val KEY_YANDEX_OAUTH = stringPreferencesKey("yandex_oauth_token")
         private val KEY_HMAC_KEY = stringPreferencesKey("custom_hmac_key")
         private val KEY_COMPONENT_VERSION = stringPreferencesKey("component_version")

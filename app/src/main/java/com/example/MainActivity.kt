@@ -78,6 +78,8 @@ import com.example.data.model.VotState
 import com.example.data.model.WatchPresentation
 import com.example.ui.MainViewModel
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.VotControlBottomSheet
+import com.example.ui.components.VotOverlayButton
 import com.example.ui.components.formatDuration
 import com.example.ui.player.YouTubePlayerController
 import com.example.ui.player.YouTubeWebPlayer
@@ -199,6 +201,19 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val playerController = remember { YouTubePlayerController() }
     var topInsetPadding by remember { mutableStateOf(0.dp) }
+    var showVotSheet by remember { mutableStateOf(false) }
+
+    val onVotShortClick: () -> Unit = {
+        when (votState) {
+            is VotState.Idle, is VotState.Error -> viewModel.startTranslation(false)
+            is VotState.CreatingSession, is VotState.Requesting, is VotState.Waiting -> viewModel.cancelTranslation()
+            is VotState.Ready -> viewModel.setVotEnabled(!audioMix.votEnabled)
+        }
+    }
+
+    LaunchedEffect(currentVideo == null) {
+        if (currentVideo == null) showVotSheet = false
+    }
 
     LaunchedEffect(toastMessage) {
         val msg = toastMessage
@@ -550,6 +565,28 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                 modifier = webViewModifier
             )
 
+            // Morphe YouTube / YaVoT floating translate icon right next to the bottom-right fullscreen button
+            if (isExpanded && !isFullscreen) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = topInsetPadding + 48.dp)
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .zIndex(15f)
+                ) {
+                    VotOverlayButton(
+                        votState = votState,
+                        votEnabled = audioMix.votEnabled,
+                        onClick = onVotShortClick,
+                        onLongClick = { showVotSheet = true },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 50.dp, bottom = 2.dp)
+                    )
+                }
+            }
+
             // App-driven fullscreen controls overlay (auto-hides after 3.5s, tap anywhere on bottom/top bar to reveal)
             if (isFullscreen && !isCustomFullscreen) {
                 var showControls by remember { mutableStateOf(true) }
@@ -654,6 +691,12 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                                 IconButton(onClick = { viewModel.seekPlayer((currentPosition + 10.0).coerceAtMost(safeDur)) }) {
                                     Icon(Icons.Rounded.Forward10, contentDescription = "+10с", tint = Color.White)
                                 }
+                                VotOverlayButton(
+                                    votState = votState,
+                                    votEnabled = audioMix.votEnabled,
+                                    onClick = onVotShortClick,
+                                    onLongClick = { showVotSheet = true }
+                                )
                                 IconButton(
                                     onClick = {
                                         playerController.exitFullscreen()
@@ -666,6 +709,34 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                         }
                     }
                 }
+            }
+
+            if (showVotSheet) {
+                VotControlBottomSheet(
+                    votState = votState,
+                    votEnabled = audioMix.votEnabled,
+                    translationVolume = audioMix.translationVolume,
+                    originalVolume = effectiveOriginalVolume,
+                    liveVoiceEnabled = liveVoice,
+                    hasOAuthToken = settings.yandexOAuthToken.isNotBlank(),
+                    audioProxyEnabled = settings.audioProxyEnabled,
+                    onDismiss = { showVotSheet = false },
+                    onTranslationVolumeChange = viewModel::setTranslationVolume,
+                    onOriginalVolumeChange = viewModel::setOriginalVolume,
+                    onVolumeCommit = viewModel::persistMixVolumes,
+                    onLiveVoiceChange = viewModel::setLiveVoice,
+                    onAudioProxyChange = viewModel::setAudioProxyEnabled,
+                    onToggleTranslation = onVotShortClick,
+                    onRefreshTranslation = { viewModel.startTranslation(true) },
+                    onOpenSettings = {
+                        if (isFullscreen) {
+                            playerController.exitFullscreen()
+                            viewModel.setFullscreen(false)
+                        }
+                        viewModel.minimizePlayer()
+                        viewModel.openSettings()
+                    }
+                )
             }
         }
     }

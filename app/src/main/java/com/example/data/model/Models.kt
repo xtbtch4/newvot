@@ -212,6 +212,7 @@ data class AppSettings(
     val deArrowEnabled: Boolean = true,
     val hideShorts: Boolean = true,
     val workerBaseUrl: String = DEFAULT_VOT_BASE_URL,
+    val audioProxyEnabled: Boolean = false,
     val yandexOAuthToken: String = "",
     val customHmacKey: String = DEFAULT_HMAC_KEY,
     val componentVersion: String = DEFAULT_COMPONENT_VERSION,
@@ -219,6 +220,7 @@ data class AppSettings(
 ) {
     companion object {
         const val DEFAULT_VOT_BASE_URL = "https://api.browser.yandex.ru"
+        const val DEFAULT_AUDIO_PROXY_URL = "https://vot-worker.toil.cc"
         const val DEFAULT_HMAC_KEY = "bt8xH3VOlb4mqf0nqAibnDOoiPlXsisf"
         const val DEFAULT_COMPONENT_VERSION = "26.4.1.1026"
         const val DEFAULT_SEARCH_INSTANCE = "https://www.youtube.com"

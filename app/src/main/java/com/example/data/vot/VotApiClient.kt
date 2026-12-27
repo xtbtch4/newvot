@@ -55,6 +55,8 @@ class VotApiClient(private val httpClient: OkHttpClient) {
     ): Flow<VotState> = flow {
         val baseUrl = normalizeBaseUrl(settings.workerBaseUrl)
         val useProxy = !baseUrl.contains("api.browser.yandex.ru", ignoreCase = true)
+        val proxyAudioStream = settings.audioProxyEnabled || useProxy
+        val audioProxyBaseUrl = if (useProxy) baseUrl else AppSettings.DEFAULT_AUDIO_PROXY_URL
         val hmacKey = settings.customHmacKey.trim().ifBlank { AppSettings.DEFAULT_HMAC_KEY }
         val componentVersion = settings.componentVersion.trim()
             .ifBlank { AppSettings.DEFAULT_COMPONENT_VERSION }
@@ -129,7 +131,7 @@ class VotApiClient(private val httpClient: OkHttpClient) {
             when (proto.status) {
                 STATUS_FINISHED -> {
                     if (proto.url.isNotBlank()) {
-                        val audioUrl = if (useProxy) toProxyAudioUrl(baseUrl, proto.url) else proto.url
+                        val audioUrl = if (proxyAudioStream) toProxyAudioUrl(audioProxyBaseUrl, proto.url) else proto.url
                         val subtitlesUrl = fetchSubtitleUrlSafe(
                             baseUrl = baseUrl,
                             useProxy = useProxy,
