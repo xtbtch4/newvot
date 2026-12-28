@@ -24,6 +24,8 @@ import com.example.data.model.WatchPresentation
 import com.example.data.model.YouTubeAccount
 import com.example.data.storage.PreferencesStore
 import com.example.data.vot.VotApiClient
+import com.example.data.youtube.VideoSortOrder
+import com.example.data.youtube.VideoSortUtils
 import com.example.data.youtube.YouTubeAuthHelper
 import com.example.data.youtube.YouTubeMetadataService
 import com.example.data.youtube.YouTubeUrlParser
@@ -114,6 +116,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Channel Page
     private val _channelFeedState = MutableStateFlow<FeedState>(FeedState.Loading)
     val channelFeedState: StateFlow<FeedState> = _channelFeedState.asStateFlow()
+
+    private val _channelSortOrder = MutableStateFlow(VideoSortOrder.NEWEST)
+    val channelSortOrder: StateFlow<VideoSortOrder> = _channelSortOrder.asStateFlow()
+
+    private var rawChannelVideos: List<VideoItem> = emptyList()
 
     // Search
     private val _queryInput = MutableStateFlow("")
@@ -323,19 +330,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_watchPresentation.value == WatchPresentation.EXPANDED) {
             _watchPresentation.value = WatchPresentation.MINI
         }
+        _channelSortOrder.value = VideoSortOrder.NEWEST
+        rawChannelVideos = emptyList()
         _overlayScreen.value = OverlayScreen.Channel(channelId, name, avatarUrl)
         viewModelScope.launch {
             _channelFeedState.value = FeedState.Loading
-            val items = youtubeService.fetchChannelFeed(channelId, name)
-            _channelFeedState.value = if (items.isNotEmpty()) {
-                FeedState.Success(items)
+            val items = youtubeService.fetchChannelFeed(channelId, name, settings.value.hideShorts)
+            if (items.isNotEmpty()) {
+                rawChannelVideos = items
+                _channelFeedState.value = FeedState.Success(
+                    VideoSortUtils.sortVideos(items, _channelSortOrder.value)
+                )
             } else {
                 youtubeService.searchVideos(name, settings.value.searchInstanceUrl, settings.value.hideShorts)
                     .fold(
-                        onSuccess = { FeedState.Success(it) },
-                        onFailure = { FeedState.Error(it.localizedMessage ?: "Не удалось загрузить видео канала") }
+                        onSuccess = { found ->
+                            val channelMatches = found.filter {
+                                (it.channelId.isNotBlank() && it.channelId == channelId) ||
+                                    it.channelName.equals(name, ignoreCase = true)
+                            }.ifEmpty { found }
+                            rawChannelVideos = channelMatches
+                            _channelFeedState.value = FeedState.Success(
+                                VideoSortUtils.sortVideos(channelMatches, _channelSortOrder.value)
+                            )
+                        },
+                        onFailure = {
+                            _channelFeedState.value = FeedState.Error(
+                                it.localizedMessage ?: "Не удалось загрузить видео канала"
+                            )
+                        }
                     )
             }
+        }
+    }
+
+    fun setChannelSortOrder(order: VideoSortOrder) {
+        _channelSortOrder.value = order
+        if (rawChannelVideos.isNotEmpty()) {
+            _channelFeedState.value = FeedState.Success(
+                VideoSortUtils.sortVideos(rawChannelVideos, order)
+            )
         }
     }
 
@@ -376,9 +410,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val items = subs.take(15).map { sub ->
-                async { youtubeService.fetchChannelFeed(sub.channelId, sub.name).take(6) }
-            }.awaitAll().flatten().sortedByDescending { it.publishedText }
-            _subsFeedState.value = FeedState.Success(items)
+                async { youtubeService.fetchChannelFeed(sub.channelId, sub.name, settings.value.hideShorts).take(6) }
+            }.awaitAll().flatten()
+            _subsFeedState.value = FeedState.Success(
+                VideoSortUtils.sortVideos(items, VideoSortOrder.NEWEST)
+            )
         }
     }
 

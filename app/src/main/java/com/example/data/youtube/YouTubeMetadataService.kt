@@ -143,22 +143,54 @@ class YouTubeMetadataService(private val httpClient: OkHttpClient) {
             }.getOrDefault(emptyList())
         }
 
-    suspend fun fetchChannelFeed(channelId: String, fallbackName: String): List<VideoItem> =
-        withContext(Dispatchers.IO) {
-            if (channelId.isBlank()) return@withContext emptyList()
-            val req = Request.Builder()
-                .url("https://www.youtube.com/feeds/videos.xml?channel_id=$channelId")
-                .header("User-Agent", DESKTOP_UA)
-                .build()
+    suspend fun fetchChannelFeed(
+        channelId: String,
+        fallbackName: String,
+        hideShorts: Boolean = false
+    ): List<VideoItem> = withContext(Dispatchers.IO) {
+        if (channelId.isBlank()) return@withContext emptyList()
 
-            runCatching {
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use emptyList()
-                    val xml = resp.body?.string().orEmpty()
-                    parseChannelRss(xml, channelId, fallbackName)
+        // 1. Real YouTube channel Videos tab (sorted newest-first with real views & durations)
+        val innertube = runCatching {
+            val payload = innertubePayload()
+                .put("browseId", channelId)
+                .put("params", CHANNEL_VIDEOS_TAB_PARAMS)
+                .toString()
+            val root = postInnertube("/youtubei/v1/browse?prettyPrint=false", payload)
+            val videos = mutableListOf<VideoItem>()
+            val seen = HashSet<String>()
+            collectVideoRenderers(root, videos, seen, hideShorts, maxCount = 30)
+            videos.map { item ->
+                if (item.channelName == "YouTube" && fallbackName.isNotBlank()) {
+                    item.copy(channelName = fallbackName, channelId = channelId)
+                } else if (item.channelId.isBlank()) {
+                    item.copy(channelId = channelId)
+                } else {
+                    item
                 }
-            }.getOrDefault(emptyList())
+            }
+        }.getOrNull().orEmpty()
+
+        if (innertube.isNotEmpty()) {
+            return@withContext VideoSortUtils.sortVideos(innertube, VideoSortOrder.NEWEST)
         }
+
+        // 2. Fallback: YouTube channel RSS feed (strictly chronological)
+        val req = Request.Builder()
+            .url("https://www.youtube.com/feeds/videos.xml?channel_id=$channelId")
+            .header("User-Agent", DESKTOP_UA)
+            .build()
+
+        val rss = runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val xml = resp.body?.string().orEmpty()
+                parseChannelRss(xml, channelId, fallbackName)
+            }
+        }.getOrDefault(emptyList())
+
+        VideoSortUtils.sortVideos(rss, VideoSortOrder.NEWEST)
+    }
 
     suspend fun searchVideos(
         query: String,
@@ -784,6 +816,8 @@ class YouTubeMetadataService(private val httpClient: OkHttpClient) {
     }
 
     companion object {
+        // Base64 protobuf for YouTube channel "Videos" tab
+        private const val CHANNEL_VIDEOS_TAB_PARAMS = "EgZ2aWRlb3PyBgQKAjoA"
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
         private const val DESKTOP_UA =

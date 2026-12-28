@@ -154,6 +154,7 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
     val subsFeedState by viewModel.subsFeedState.collectAsStateWithLifecycle()
     val channelFeedState by viewModel.channelFeedState.collectAsStateWithLifecycle()
+    val channelSortOrder by viewModel.channelSortOrder.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val watchLater by viewModel.watchLater.collectAsStateWithLifecycle()
@@ -430,6 +431,8 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                                     avatarUrl = ov.avatarUrl,
                                     isSubscribed = subscriptions.any { it.channelId == ov.channelId },
                                     feedState = channelFeedState,
+                                    sortOrder = channelSortOrder,
+                                    onSelectSortOrder = viewModel::setChannelSortOrder,
                                     onToggleSubscribe = {
                                         viewModel.toggleSubscribe(ov.channelId, ov.name, ov.avatarUrl)
                                     },

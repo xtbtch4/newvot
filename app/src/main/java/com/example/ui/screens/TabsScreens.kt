@@ -38,6 +38,8 @@ import androidx.compose.material.icons.rounded.WatchLater
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +63,7 @@ import com.example.data.model.FeedState
 import com.example.data.model.SubscribedChannel
 import com.example.data.model.VideoItem
 import com.example.data.model.YouTubeAccount
+import com.example.data.youtube.VideoSortOrder
 import com.example.ui.components.ChannelAvatar
 import com.example.ui.components.FeedVideoCard
 import com.example.ui.components.VideoCard
@@ -443,6 +447,8 @@ fun ChannelScreen(
     avatarUrl: String,
     isSubscribed: Boolean,
     feedState: FeedState,
+    sortOrder: VideoSortOrder = VideoSortOrder.NEWEST,
+    onSelectSortOrder: (VideoSortOrder) -> Unit = {},
     onToggleSubscribe: () -> Unit,
     onOpenVideo: (VideoItem) -> Unit,
     onBack: () -> Unit,
@@ -506,6 +512,26 @@ fun ChannelScreen(
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(VideoSortOrder.entries) { order ->
+                val selected = order == sortOrder
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectSortOrder(order) },
+                    label = { Text(order.labelRu, maxLines = 1) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.onBackground,
+                        selectedLabelColor = MaterialTheme.colorScheme.background
+                    ),
+                    modifier = Modifier.testTag("channel_sort_${order.name.lowercase()}")
+                )
+            }
+        }
 
         when (feedState) {
             FeedState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
