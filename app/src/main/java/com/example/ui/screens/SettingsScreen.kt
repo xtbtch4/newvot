@@ -86,6 +86,7 @@ fun SettingsScreen(
     onSyncAccount: () -> Unit = {},
     onSignOutAccount: () -> Unit = {},
     onThemeModeChange: (ThemeMode) -> Unit = {},
+    onEnhancementFlagsChange: (sponsorBlock: Boolean, returnDislike: Boolean, deArrow: Boolean, hideShorts: Boolean) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -272,25 +273,37 @@ fun SettingsScreen(
                             title = "SponsorBlock",
                             subtitle = "Автоматически пропускать рекламу и интеграции",
                             checked = sponsorBlockEnabled,
-                            onCheckedChange = { sponsorBlockEnabled = it }
+                            onCheckedChange = {
+                                sponsorBlockEnabled = it
+                                onEnhancementFlagsChange(it, returnDislikeEnabled, deArrowEnabled, hideShorts)
+                            }
                         )
                         SettingsSwitchRow(
                             title = "Return YouTube Dislike",
                             subtitle = "Показывать количество дизлайков и актуальные лайки",
                             checked = returnDislikeEnabled,
-                            onCheckedChange = { returnDislikeEnabled = it }
+                            onCheckedChange = {
+                                returnDislikeEnabled = it
+                                onEnhancementFlagsChange(sponsorBlockEnabled, it, deArrowEnabled, hideShorts)
+                            }
                         )
                         SettingsSwitchRow(
                             title = "DeArrow",
                             subtitle = "Заменять кликбейтные заголовки на нейтральные",
                             checked = deArrowEnabled,
-                            onCheckedChange = { deArrowEnabled = it }
+                            onCheckedChange = {
+                                deArrowEnabled = it
+                                onEnhancementFlagsChange(sponsorBlockEnabled, returnDislikeEnabled, it, hideShorts)
+                            }
                         )
                         SettingsSwitchRow(
                             title = "Скрывать Shorts",
                             subtitle = "Убирать короткие вертикальные ролики из ленты и поиска",
                             checked = hideShorts,
-                            onCheckedChange = { hideShorts = it }
+                            onCheckedChange = {
+                                hideShorts = it
+                                onEnhancementFlagsChange(sponsorBlockEnabled, returnDislikeEnabled, deArrowEnabled, it)
+                            }
                         )
                     }
                 }

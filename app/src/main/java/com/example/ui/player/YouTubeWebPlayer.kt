@@ -17,10 +17,12 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import java.io.ByteArrayInputStream
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -121,12 +123,41 @@ class YouTubePlayerController {
         val target = seconds.coerceAtLeast(0.0)
         eval(
             """
-            try {
-              var v = document.querySelector('video');
-              if (v) v.currentTime = $target;
-              var mp = document.getElementById('movie_player');
-              if (mp && mp.seekTo) { try { mp.seekTo($target, true); } catch(e) {} }
-            } catch(e) {}
+            (function(){
+              try {
+                window.__ntLastSeekTarget = $target;
+                window.__ntLastSeekAt = Date.now();
+                var mp = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                var v = window.__ntPickMainVideo ? window.__ntPickMainVideo() : document.querySelector('video');
+                if (mp && typeof mp.seekTo === 'function') {
+                  mp.seekTo($target, true);
+                  if (!window.__ntUserPaused && typeof mp.playVideo === 'function') {
+                    try { mp.playVideo(); } catch(e) {}
+                  }
+                } else if (v) {
+                  v.currentTime = $target;
+                  if (!window.__ntUserPaused && v.paused) {
+                    var p = v.play(); if (p && p.catch) p.catch(function(){});
+                  }
+                }
+                // One-shot watchdog if decoder stalls spinning right after seek
+                var seekStamp = window.__ntLastSeekAt;
+                setTimeout(function() {
+                  if (window.__ntLastSeekAt !== seekStamp || window.__ntUserPaused || window.__ntAdPlaying) return;
+                  var vv = window.__ntPickMainVideo ? window.__ntPickMainVideo() : document.querySelector('video');
+                  var mpp = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                  if (!vv || vv.ended) return;
+                  if (vv.readyState < 3 || vv.seeking) {
+                    if (mpp && typeof mpp.seekTo === 'function') {
+                      try { mpp.seekTo($target, true); } catch(e) {}
+                      try { if (typeof mpp.playVideo === 'function') mpp.playVideo(); } catch(e) {}
+                    } else {
+                      try { vv.currentTime = $target; } catch(e) {}
+                    }
+                  }
+                }, 1800);
+              } catch(e) {}
+            })();
             """.trimIndent()
         )
     }
@@ -280,7 +311,7 @@ fun YouTubeWebPlayer(
     isAppFullscreen: Boolean,
     onFullscreenChange: (isFullscreen: Boolean, isCustomView: Boolean) -> Unit,
     onQualitiesUpdated: (qualities: List<String>, activeQuality: String) -> Unit,
-    onTimeUpdate: (currentSeconds: Double, durationSeconds: Double, isPlaying: Boolean) -> Unit,
+    onTimeUpdate: (currentSeconds: Double, durationSeconds: Double, isPlaying: Boolean, isBuffering: Boolean) -> Unit,
     onPlayerReady: (durationSeconds: Double) -> Unit,
     onEmbedError: (errorCode: Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -466,6 +497,23 @@ fun YouTubeWebPlayer(
                     }
                 }
                 webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        val url = request?.url ?: return null
+                        val host = url.host.orEmpty().lowercase()
+                        val path = url.path.orEmpty().lowercase()
+                        if (isAdRequest(host, path)) {
+                            return WebResourceResponse(
+                                "text/plain",
+                                "UTF-8",
+                                ByteArrayInputStream(ByteArray(0))
+                            )
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
                         request: WebResourceRequest?
@@ -513,9 +561,9 @@ fun YouTubeWebPlayer(
                         }
 
                         @JavascriptInterface
-                        fun onTimeUpdate(current: Double, duration: Double, playing: Boolean) {
+                        fun onTimeUpdate(current: Double, duration: Double, playing: Boolean, buffering: Boolean) {
                             mainHandler.post {
-                                latestTimeUpdate(current, duration, playing)
+                                latestTimeUpdate(current, duration, playing, buffering)
                             }
                         }
 
@@ -614,11 +662,13 @@ private fun buildVideoHookJs(
   window.__ntUserPaused = false;
   window.__ntTargetQuality = null;
   window.__ntLastGoodTime = 0;
+  window.__ntAdPlaying = false;
 
   var boundVideos = new WeakSet();
   var audioNodes = new WeakMap();
   var audioCtx = null;
   var lastReportedPlaying = null;
+  var lastReportedBuffering = null;
   var lastReportedTime = -1;
   var lastQualitiesKey = '';
 
@@ -684,6 +734,10 @@ private fun buildVideoHookJs(
         '#masthead-container, ytd-masthead, #secondary, #below, #comments, #meta, ytd-watch-metadata,',
         '#related, ytd-merch-shelf-renderer, #chat, ytd-mini-guide-renderer, tp-yt-app-drawer, #guide,',
         '.ytp-pause-overlay, .ytp-ce-element, .ytp-endscreen-content, .ytp-cards-teaser,',
+        '.video-ads, .ytp-ad-module, .ytp-ad-overlay-container, .ytp-ad-text-overlay,',
+        '.ytp-ad-player-overlay, .ytp-ad-action-interstitial, ytd-ad-slot-renderer,',
+        'ytd-in-feed-ad-layout-renderer, ytd-display-ad-renderer, ytd-promoted-sparkles-web-renderer,',
+        '#player-ads, #masthead-ad, ytm-promoted-sparkles-web-renderer,',
         'ytm-mobile-topbar-renderer, #header-bar, .mobile-topbar-header, ytm-header-bar,',
         'ytm-app-banner, ytm-upsell-dialog-renderer,',
         'ytm-single-column-watch-next-results-renderer, ytm-item-section-renderer,',
@@ -725,7 +779,7 @@ private fun buildVideoHookJs(
   window.__ntPickMainVideo = pickMainVideo;
 
   function applyVolumeToVideo(v, tryResumeCtx) {
-    if (!v) return;
+    if (!v || window.__ntAdPlaying) return;
     try {
       var target = (typeof window.__ntTargetVol === 'number') ? window.__ntTargetVol : 1;
       var shouldMute = !!window.__ntTargetMuted || target <= 0.005;
@@ -808,7 +862,7 @@ private fun buildVideoHookJs(
   }
 
   function sendState(v, forcePlaying) {
-    if (!v || !window.NTBridge) return;
+    if (!v || !window.NTBridge || window.__ntAdPlaying) return;
     try {
       var cur = isFinite(v.currentTime) ? v.currentTime : 0;
       var dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
@@ -816,13 +870,55 @@ private fun buildVideoHookJs(
       var playing = (typeof forcePlaying === 'boolean')
         ? forcePlaying
         : (!v.paused && !v.ended);
-      if (playing === lastReportedPlaying && Math.abs(cur - lastReportedTime) < 0.08 && typeof forcePlaying !== 'boolean') {
+      var mp = getMoviePlayer();
+      var playerState = (mp && typeof mp.getPlayerState === 'function') ? mp.getPlayerState() : -1;
+      var buffering = !v.ended && (v.seeking || (playing && (v.readyState < 3 || playerState === 3)));
+      if (playing === lastReportedPlaying &&
+        buffering === lastReportedBuffering &&
+        Math.abs(cur - lastReportedTime) < 0.08 &&
+        typeof forcePlaying !== 'boolean') {
         return;
       }
       lastReportedPlaying = playing;
+      lastReportedBuffering = buffering;
       lastReportedTime = cur;
-      window.NTBridge.onTimeUpdate(cur, dur, playing);
+      window.NTBridge.onTimeUpdate(cur, dur, playing, buffering);
     } catch (e) {}
+  }
+
+  function handleYouTubeAds() {
+    var mp = getMoviePlayer();
+    var isAd = !!(mp && (mp.classList.contains('ad-showing') || mp.classList.contains('ad-interrupting')));
+    var skipBtn = document.querySelector(
+      '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-slot button, button[id^="skip-button"]'
+    );
+    if (skipBtn) {
+      try { skipBtn.click(); } catch (e) {}
+    }
+    var dismissOverlay = document.querySelector('.ytp-ad-overlay-close-button');
+    if (dismissOverlay) {
+      try { dismissOverlay.click(); } catch (e) {}
+    }
+    if (isAd) {
+      window.__ntAdPlaying = true;
+      var v = pickMainVideo();
+      if (v) {
+        try { v.muted = true; } catch (e) {}
+        try {
+          if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.15) {
+            v.currentTime = v.duration;
+          }
+          if (v.playbackRate < 8) v.playbackRate = 16;
+        } catch (e) {}
+      }
+      return true;
+    }
+    if (window.__ntAdPlaying) {
+      window.__ntAdPlaying = false;
+      window.__ntApplyRate();
+      window.__ntApplyVolume(false);
+    }
+    return false;
   }
 
   var lastSubtitlesAppliedKey = '';
@@ -834,6 +930,7 @@ private fun buildVideoHookJs(
     window.__ntApplyRate();
 
     v.addEventListener('loadedmetadata', function() {
+      if (window.__ntAdPlaying) return;
       if (window.NTBridge && isFinite(v.duration) && v.duration > 0) {
         window.NTBridge.onReady(v.duration);
       }
@@ -844,12 +941,14 @@ private fun buildVideoHookJs(
       sendState(v);
     });
     v.addEventListener('play', function() {
+      if (window.__ntAdPlaying) return;
       window.__ntUserPaused = false;
       resumeAudioCtx();
       applyVolumeToVideo(v, true);
       sendState(v, true);
     });
     v.addEventListener('playing', function() {
+      if (window.__ntAdPlaying) return;
       window.__ntUserPaused = false;
       resumeAudioCtx();
       attachGainNode(v);
@@ -860,6 +959,7 @@ private fun buildVideoHookJs(
     v.addEventListener('pause', function() { sendState(v, false); });
     v.addEventListener('ended', function() { sendState(v, false); });
     v.addEventListener('seeked', function() { sendState(v); });
+    v.addEventListener('canplay', function() { sendState(v); });
   }
 
   function onGesture() {
@@ -933,6 +1033,7 @@ private fun buildVideoHookJs(
 
   function scanAndSync() {
     hideChrome();
+    if (handleYouTubeAds()) return;
     applySubtitles(false);
     var main = pickMainVideo();
     if (main) {
@@ -953,13 +1054,32 @@ private fun buildVideoHookJs(
     observerTimer = setTimeout(function() {
       observerTimer = null;
       scanAndSync();
-    }, 300);
+    }, 250);
   });
   if (document.documentElement) {
     observer.observe(document.documentElement, { childList: true, subtree: true });
   }
-  setInterval(scanAndSync, 300);
+  setInterval(scanAndSync, 250);
   scanAndSync();
 })();
 """.trimIndent()
+}
+
+private fun isAdRequest(host: String, path: String): Boolean {
+    if (host.contains("doubleclick.net") ||
+        host.contains("googlesyndication.com") ||
+        host.contains("googleadservices.com") ||
+        host.contains("adservice.google.") ||
+        host.contains("imasdk.googleapis.com")
+    ) {
+        return true
+    }
+    if (host.contains("youtube.com")) {
+        return path.startsWith("/pagead/") ||
+            path.startsWith("/api/stats/ads") ||
+            path.startsWith("/ptracking") ||
+            path.startsWith("/get_midroll_info") ||
+            path.startsWith("/youtubei/v1/player/ad_break")
+    }
+    return false
 }

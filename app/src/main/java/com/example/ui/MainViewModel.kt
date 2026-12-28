@@ -695,19 +695,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onPlayerTimeUpdate(currentSeconds: Double, durationSeconds: Double, playing: Boolean) {
+    fun onPlayerTimeUpdate(
+        currentSeconds: Double,
+        durationSeconds: Double,
+        playing: Boolean,
+        isBuffering: Boolean = false
+    ) {
         _currentVideoPosition.value = currentSeconds
         if (durationSeconds > 1.0) _currentVideoDuration.value = durationSeconds
         _isVideoPlaying.value = playing
 
         // SponsorBlock auto-skip
-        if (playing && settings.value.sponsorBlockEnabled && _sponsorSegments.value.isNotEmpty()) {
+        if (playing && !isBuffering && settings.value.sponsorBlockEnabled && _sponsorSegments.value.isNotEmpty()) {
             val hit = _sponsorSegments.value.firstOrNull {
                 currentSeconds >= it.startSeconds && currentSeconds < (it.endSeconds - 0.5)
             }
             if (hit != null && hit.uuid != lastSkippedSegmentId) {
                 lastSkippedSegmentId = hit.uuid
-                seekPlayer(hit.endSeconds)
+                seekPlayer(hit.endSeconds, isSponsorSkip = true)
                 showToast("SponsorBlock: пропущено (${hit.categoryLabelRu})")
             }
         }
@@ -721,20 +726,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Sync VOT audio engine
+        // Sync VOT audio engine — pause VOT while video is actively buffering so audio never runs ahead over a spinner
         val mix = _audioMix.value
         if (_votState.value is VotState.Ready && mix.votEnabled) {
-            audioEngine.syncTo(currentSeconds, playing)
+            if (isBuffering) {
+                audioEngine.syncTo(currentSeconds, false)
+            } else {
+                audioEngine.syncTo(currentSeconds, playing)
+            }
         } else {
             audioEngine.pause()
         }
     }
 
-    fun seekPlayer(seconds: Double) {
+    fun seekPlayer(seconds: Double, isSponsorSkip: Boolean = false) {
         val target = seconds.coerceAtLeast(0.0)
+        if (!isSponsorSkip) {
+            val stillInSkipped = _sponsorSegments.value.firstOrNull {
+                it.uuid == lastSkippedSegmentId && target >= it.startSeconds && target < it.endSeconds
+            }
+            if (stillInSkipped == null) {
+                lastSkippedSegmentId = null
+            }
+        }
         _currentVideoPosition.value = target
         _pendingSeekSeconds.value = target
-        audioEngine.seekTo(target)
+        // Pause VOT at target until the video reports it has buffered the new frame
+        audioEngine.syncTo(target, false)
     }
 
     fun consumePendingSeek() {
@@ -915,6 +933,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     hideShorts = hideShorts
                 )
             )
+            val vid = _currentVideo.value?.videoId
+            if (vid != null) {
+                if (!sponsorBlock) _sponsorSegments.value = emptyList()
+                else if (_sponsorSegments.value.isEmpty()) {
+                    launch { _sponsorSegments.value = enhancements.fetchSponsorSegments(vid) }
+                }
+                if (!returnDislike) _rydVotes.value = null
+                else if (_rydVotes.value == null) {
+                    launch { _rydVotes.value = enhancements.fetchDislikeVotes(vid) }
+                }
+                if (!deArrow) _deArrowTitle.value = null
+                else if (_deArrowTitle.value == null) {
+                    launch { _deArrowTitle.value = enhancements.fetchDeArrowTitle(vid) }
+                }
+            }
         }
     }
 

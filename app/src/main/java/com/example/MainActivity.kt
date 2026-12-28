@@ -419,7 +419,8 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                                     onSignInAccount = viewModel::openAccountLogin,
                                     onSyncAccount = viewModel::syncAccount,
                                     onSignOutAccount = viewModel::signOutAccount,
-                                    onThemeModeChange = viewModel::setThemeMode
+                                    onThemeModeChange = viewModel::setThemeMode,
+                                    onEnhancementFlagsChange = viewModel::setEnhancementFlags
                                 )
                                 OverlayScreen.AccountLogin -> AccountLoginScreen(
                                     onLoginSuccess = viewModel::onAccountLoginSuccess,
@@ -553,7 +554,9 @@ private fun NewTubeVotApp(viewModel: MainViewModel) {
                 isAppFullscreen = isFullscreen && !isCustomFullscreen,
                 onFullscreenChange = { fs, isCustom -> viewModel.setFullscreen(fs, isCustom) },
                 onQualitiesUpdated = viewModel::onQualitiesUpdated,
-                onTimeUpdate = viewModel::onPlayerTimeUpdate,
+                onTimeUpdate = { cur, dur, playing, buffering ->
+                    viewModel.onPlayerTimeUpdate(cur, dur, playing, buffering)
+                },
                 onPlayerReady = viewModel::onPlayerReady,
                 onEmbedError = { code ->
                     viewModel.showToast("Ошибка плеера YouTube ($code)")
