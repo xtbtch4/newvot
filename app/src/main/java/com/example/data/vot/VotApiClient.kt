@@ -76,9 +76,12 @@ class VotApiClient(private val httpClient: OkHttpClient) {
         }
 
         var session = activeSession.getOrThrow()
+        var currentLiveVoice = effectiveLiveVoice
+        var fellBackToStandard = false
         var attempt = 1
         var sessionRetries = 0
-        val maxAttempts = 40
+        var transientErrors = 0
+        val maxAttempts = 60
 
         while (currentCoroutineContext().isActive && attempt <= maxAttempts) {
             if (attempt == 1) {
@@ -94,7 +97,7 @@ class VotApiClient(private val httpClient: OkHttpClient) {
                 responseLanguage = targetLanguage,
                 forceSourceLang = sourceLanguage.isNotBlank(),
                 bypassCache = bypassCache && attempt == 1,
-                useLivelyVoice = effectiveLiveVoice,
+                useLivelyVoice = currentLiveVoice,
                 videoTitle = videoTitle
             )
 
@@ -111,21 +114,38 @@ class VotApiClient(private val httpClient: OkHttpClient) {
                 "Sec-Vtrans-Token" to "$tokenSign:$tokenData",
                 "Sec-Vtrans-Sk" to session.secretKey
             )
-            if (oauthToken.isNotBlank() && effectiveLiveVoice) {
+            if (oauthToken.isNotBlank() && currentLiveVoice) {
                 headers["Authorization"] = "OAuth $oauthToken"
             }
 
             val responseOutcome = executeProtobufPost(baseUrl, path, bodyBytes, headers, useProxy, componentVersion)
             if (responseOutcome.isFailure) {
+                val errMsg = responseOutcome.exceptionOrNull()?.message
+                    ?: "Ошибка сети при обращении к Yandex VOT"
+                val isTransient = !errMsg.contains("HTTP 401") &&
+                    !errMsg.contains("HTTP 403") &&
+                    !errMsg.contains("HTTP 404")
+                if (isTransient && transientErrors < 3) {
+                    transientErrors++
+                    emit(
+                        VotState.Waiting(
+                            remainingSeconds = null,
+                            message = "Повторяем запрос к Yandex VOT ($transientErrors/3)…",
+                            attempt = attempt
+                        )
+                    )
+                    delay(4_000L)
+                    continue
+                }
                 emit(
                     VotState.Error(
-                        message = responseOutcome.exceptionOrNull()?.message
-                            ?: "Ошибка сети при обращении к Yandex VOT",
+                        message = errMsg,
                         code = "HTTP_ERROR"
                     )
                 )
                 return@flow
             }
+            transientErrors = 0
 
             val proto = ProtobufCodec.decodeTranslationResponse(responseOutcome.getOrThrow())
             when (proto.status) {
@@ -147,10 +167,17 @@ class VotApiClient(private val httpClient: OkHttpClient) {
                                 sourceLanguage = proto.language.ifBlank { sourceLanguage.ifBlank { "en" } },
                                 targetLanguage = targetLanguage,
                                 durationSeconds = if (proto.duration > 0) proto.duration else durationSeconds,
-                                isLivelyVoice = effectiveLiveVoice,
+                                isLivelyVoice = currentLiveVoice,
                                 subtitlesUrl = subtitlesUrl
                             )
                         )
+                    } else if (currentLiveVoice && !fellBackToStandard) {
+                        fellBackToStandard = true
+                        currentLiveVoice = false
+                        attempt = 1
+                        emit(VotState.Waiting(null, "Живой голос недоступен — пробуем стандартный…", attempt))
+                        delay(1_000L)
+                        continue
                     } else {
                         emit(
                             VotState.Error(
@@ -193,9 +220,10 @@ class VotApiClient(private val httpClient: OkHttpClient) {
                     val eta = proto.remainingTime.takeIf { it > 0 }
                     val msg = when {
                         proto.message.isNotBlank() -> proto.message
-                        proto.status == STATUS_LONG_WAITING -> "Нейросеть переводит длинное видео…"
+                        proto.status == STATUS_LONG_WAITING -> "Яндекс создаёт перевод длинного видео (может занять пару минут)…"
                         proto.status == STATUS_AUDIO_REQUESTED -> "Синтезируем аудиодорожку…"
-                        proto.status == STATUS_PART_CONTENT -> "Перевод частично готов, продолжаем…"
+                        proto.status == STATUS_PART_CONTENT -> "Перевод частично готов, завершаем…"
+                        attempt >= 2 -> "Свежее видео ещё не в кэше — Яндекс генерирует озвучку…"
                         else -> "Готовим закадровую озвучку…"
                     }
                     emit(VotState.Waiting(remainingSeconds = eta, message = msg, attempt = attempt))
@@ -205,11 +233,23 @@ class VotApiClient(private val httpClient: OkHttpClient) {
                 }
 
                 else -> {
+                    if (currentLiveVoice && !fellBackToStandard) {
+                        fellBackToStandard = true
+                        currentLiveVoice = false
+                        attempt = 1
+                        emit(
+                            VotState.Waiting(
+                                remainingSeconds = null,
+                                message = "Живой голос недоступен для этого видео — пробуем стандартный…",
+                                attempt = attempt
+                            )
+                        )
+                        delay(1_000L)
+                        continue
+                    }
                     emit(
                         VotState.Error(
-                            message = proto.message.ifBlank {
-                                "Перевод недоступен для этого видео (status=${proto.status})."
-                            },
+                            message = formatVotErrorMessage(proto.message, proto.code, proto.status),
                             code = proto.code.ifBlank { "STATUS_${proto.status}" }
                         )
                     )
@@ -225,6 +265,18 @@ class VotApiClient(private val httpClient: OkHttpClient) {
             )
         )
     }.flowOn(Dispatchers.IO)
+
+    private fun formatVotErrorMessage(rawMessage: String, code: String, status: Int): String {
+        val c = code.lowercase(Locale.ROOT)
+        return when {
+            rawMessage.isNotBlank() -> rawMessage
+            c.contains("live") -> "Прямые трансляции пока не поддерживаются для перевода."
+            c.contains("too_long") || c.contains("duration") -> "Видео слишком длинное для автоматического перевода."
+            c.contains("speech") || c.contains("no_audio") -> "В этом видео не найдена речь для перевода."
+            c.contains("language") -> "Язык этого видео пока не поддерживается Yandex VOT."
+            else -> "Перевод недоступен для этого видео (status=$status)."
+        }
+    }
 
     suspend fun loadSubtitleCues(subtitlesUrl: String): List<SubtitleCue> {
         val req = Request.Builder()
