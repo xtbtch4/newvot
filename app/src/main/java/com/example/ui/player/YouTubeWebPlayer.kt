@@ -27,6 +27,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -109,6 +112,7 @@ class YouTubePlayerController {
             """
             try {
               window.__ntUserPaused = false;
+              window.__ntStallSince = 0;
               if (window.__ntResumeAudioCtx) window.__ntResumeAudioCtx();
               var mp = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
               if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch(e) {} }
@@ -127,6 +131,7 @@ class YouTubePlayerController {
               try {
                 window.__ntLastSeekTarget = $target;
                 window.__ntLastSeekAt = Date.now();
+                window.__ntStallSince = 0;
                 var mp = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
                 var v = window.__ntPickMainVideo ? window.__ntPickMainVideo() : document.querySelector('video');
                 if (mp && typeof mp.seekTo === 'function') {
@@ -193,7 +198,7 @@ class YouTubePlayerController {
                   if (mp && typeof mp.playVideo === 'function') {
                     try { mp.playVideo(); } catch(e) {}
                   }
-                  var v = document.querySelector('video');
+                  var v = window.__ntPickMainVideo ? window.__ntPickMainVideo() : document.querySelector('video');
                   if (v && !v.ended) {
                     var p = v.play();
                     if (p && p.catch) p.catch(function(){});
@@ -207,7 +212,7 @@ class YouTubePlayerController {
             (function(){
               try {
                 if (window.__ntUserPaused) return;
-                var v = document.querySelector('video');
+                var v = window.__ntPickMainVideo ? window.__ntPickMainVideo() : document.querySelector('video');
                 var t = (window.__ntLastGoodTime && isFinite(window.__ntLastGoodTime)) ? window.__ntLastGoodTime : 0;
                 if (!v || v.readyState === 0 || v.error) {
                   if (window.NTBridge && window.NTBridge.onRequestReload) {
@@ -234,7 +239,7 @@ class YouTubePlayerController {
                 var beforeT = isFinite(v.currentTime) ? v.currentTime : 0;
                 setTimeout(function() {
                   if (window.__ntUserPaused) return;
-                  var vv = document.querySelector('video');
+                  var vv = window.__ntPickMainVideo ? window.__ntPickMainVideo() : document.querySelector('video');
                   if (!vv || vv.ended) return;
                   var afterT = isFinite(vv.currentTime) ? vv.currentTime : 0;
                   if (vv.paused || Math.abs(afterT - beforeT) < 0.05) {
@@ -296,10 +301,11 @@ fun applyImmersiveMode(activity: Activity?, enterFullscreen: Boolean) {
 }
 
 /**
- * Plays YouTube videos directly via m.youtube.com inside WebView to avoid iframe Error 152-4.
+ * Plays YouTube videos directly via www.youtube.com inside WebView to avoid iframe Error 152-4
+ * and keep MSE blob: streams same-origin for Web Audio GainNode volume control.
  * Shares cookies with Android's CookieManager so signed-in YouTube accounts personalize playback.
- * Includes Web Audio GainNode volume control, movie_player quality picker, true immersive
- * fullscreen, and automatic playback recovery (with one-shot timestamp reload) on fullscreen exit.
+ * Includes black default video poster, safe JSON ad blocking, safe ad skipping, renderer crash
+ * and stream error recovery with timestamp resume, and true immersive fullscreen.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -332,19 +338,51 @@ fun YouTubeWebPlayer(
     val latestFullscreenChange by rememberUpdatedState(onFullscreenChange)
     val latestQualities by rememberUpdatedState(onQualitiesUpdated)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val blackPosterBitmap = remember {
+        Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.BLACK)
+        }
+    }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var hostActivity by remember { mutableStateOf<Activity?>(null) }
-    var lastReloadAtMs by remember { mutableStateOf(0L) }
+    var lastReloadAtMs by remember { mutableLongStateOf(0L) }
+    var reloadWindowStartMs by remember { mutableLongStateOf(0L) }
+    var reloadCountInWindow by remember { mutableIntStateOf(0) }
+    var lastGoodTimeSeconds by remember(videoId) { mutableStateOf(0.0) }
+    var webViewGeneration by remember { mutableIntStateOf(0) }
     var prevAppFullscreen by remember { mutableStateOf(false) }
 
     val safeVideoId = remember(videoId) {
         videoId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(11)
     }
-    val watchUrl = remember(safeVideoId) {
-        "https://www.youtube.com/watch?v=$safeVideoId&autoplay=1"
+    val initialResumeSec = remember(safeVideoId, webViewGeneration) {
+        if (webViewGeneration > 0) lastGoodTimeSeconds.toInt().coerceAtLeast(0) else 0
+    }
+    val watchUrl = remember(safeVideoId, initialResumeSec) {
+        buildWatchUrl(safeVideoId, initialResumeSec)
+    }
+
+    val requestSafeReload: (Double) -> Unit = remember(safeVideoId) {
+        { resumeSeconds ->
+            val now = System.currentTimeMillis()
+            if (now - reloadWindowStartMs > 60_000L) {
+                reloadWindowStartMs = now
+                reloadCountInWindow = 0
+            }
+            if (now - lastReloadAtMs >= 5000L && reloadCountInWindow < 3) {
+                lastReloadAtMs = now
+                reloadCountInWindow++
+                val wv = webViewRef
+                val vid = (wv?.tag as? String).orEmpty().ifBlank { safeVideoId }
+                if (wv != null && vid.isNotEmpty()) {
+                    val sec = maxOf(resumeSeconds, lastGoodTimeSeconds).toInt().coerceAtLeast(0)
+                    wv.loadUrl(buildWatchUrl(vid, sec))
+                }
+            }
+        }
     }
 
     val exitCustomFullscreen: () -> Unit = remember {
@@ -443,191 +481,223 @@ fun YouTubeWebPlayer(
         }
     }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            val activity = context.findActivity()
-            hostActivity = activity
-            WebView(context).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setBackgroundColor(AndroidColor.BLACK)
-                runCatching {
-                    val cm = CookieManager.getInstance()
-                    cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(this, true)
-                }
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    mediaPlaybackRequiresUserGesture = false
-                    loadWithOverviewMode = true
-                    useWideViewPort = true
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    cacheMode = WebSettings.LOAD_DEFAULT
-                    userAgentString =
-                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
-                }
-                webChromeClient = object : WebChromeClient() {
-                    override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                        if (view == null) return
-                        if (customView != null) {
-                            callback?.onCustomViewHidden()
-                            return
-                        }
-                        customView = view
-                        customViewCallback = callback
-                        view.setBackgroundColor(AndroidColor.BLACK)
-                        val decor = activity?.window?.decorView as? FrameLayout
-                        decor?.addView(
-                            view,
-                            FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
+    key(webViewGeneration) {
+        AndroidView(
+            modifier = modifier,
+            factory = { context ->
+                val activity = context.findActivity()
+                hostActivity = activity
+                WebView(context).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(AndroidColor.BLACK)
+                    runCatching {
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(this, true)
+                    }
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        mediaPlaybackRequiresUserGesture = false
+                        loadWithOverviewMode = true
+                        useWideViewPort = true
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        userAgentString =
+                            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun getDefaultVideoPoster(): Bitmap = blackPosterBitmap
+
+                        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                            if (view == null) return
+                            if (customView != null) {
+                                callback?.onCustomViewHidden()
+                                return
+                            }
+                            customView = view
+                            customViewCallback = callback
+                            view.setBackgroundColor(AndroidColor.BLACK)
+                            val decor = activity?.window?.decorView as? FrameLayout
+                            decor?.addView(
+                                view,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
                             )
-                        )
-                        applyImmersiveMode(activity, true)
-                        latestFullscreenChange(true, true)
-                    }
-
-                    override fun onHideCustomView() {
-                        exitCustomFullscreen()
-                    }
-                }
-                webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): WebResourceResponse? {
-                        val url = request?.url ?: return null
-                        val host = url.host.orEmpty().lowercase()
-                        val path = url.path.orEmpty().lowercase()
-                        if (isAdRequest(host, path)) {
-                            return WebResourceResponse(
-                                "text/plain",
-                                "UTF-8",
-                                ByteArrayInputStream(ByteArray(0))
-                            )
+                            applyImmersiveMode(activity, true)
+                            latestFullscreenChange(true, true)
                         }
-                        return super.shouldInterceptRequest(view, request)
-                    }
 
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): Boolean {
-                        val url = request?.url ?: return true
-                        val scheme = url.scheme.orEmpty()
-                        if (scheme != "https" && scheme != "http") return true
-                        val host = url.host.orEmpty()
-                        return !(host.contains("youtube.com") ||
-                            host.contains("youtu.be") ||
-                            host.contains("googlevideo.com") ||
-                            host.contains("ytimg.com") ||
-                            host.contains("google.com") ||
-                            host.contains("gstatic.com"))
+                        override fun onHideCustomView() {
+                            exitCustomFullscreen()
+                        }
                     }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val url = request?.url ?: return null
+                            val host = url.host.orEmpty().lowercase()
+                            val path = url.path.orEmpty().lowercase()
+                            val adResponse = buildAdBlockResponse(host, path)
+                            if (adResponse != null) {
+                                return adResponse
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
 
-                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        super.onPageStarted(view, url, favicon)
-                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed, latestSubtitles), null)
-                    }
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val url = request?.url ?: return true
+                            val scheme = url.scheme.orEmpty()
+                            if (scheme != "https" && scheme != "http") return true
+                            val host = url.host.orEmpty()
+                            return !(host.contains("youtube.com") ||
+                                host.contains("youtu.be") ||
+                                host.contains("googlevideo.com") ||
+                                host.contains("ytimg.com") ||
+                                host.contains("google.com") ||
+                                host.contains("gstatic.com"))
+                        }
 
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed, latestSubtitles), null)
-                    }
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            super.onPageStarted(view, url, favicon)
+                            view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed, latestSubtitles), null)
+                        }
 
-                    override fun doUpdateVisitedHistory(
-                        view: WebView?,
-                        url: String?,
-                        isReload: Boolean
-                    ) {
-                        super.doUpdateVisitedHistory(view, url, isReload)
-                        view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed, latestSubtitles), null)
-                    }
-                }
-                addJavascriptInterface(
-                    object {
-                        @JavascriptInterface
-                        fun onReady(duration: Double) {
-                            mainHandler.post {
-                                controller.setVolume(latestVolume)
-                                controller.setPlaybackRate(latestSpeed)
-                                latestReady(duration)
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed, latestSubtitles), null)
+                        }
+
+                        override fun doUpdateVisitedHistory(
+                            view: WebView?,
+                            url: String?,
+                            isReload: Boolean
+                        ) {
+                            super.doUpdateVisitedHistory(view, url, isReload)
+                            view?.evaluateJavascript(buildVideoHookJs(latestVolume, latestSpeed, latestSubtitles), null)
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: android.webkit.WebResourceError?
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            if (request?.isForMainFrame == true) {
+                                mainHandler.postDelayed({
+                                    requestSafeReload(lastGoodTimeSeconds)
+                                }, 2500L)
                             }
                         }
 
-                        @JavascriptInterface
-                        fun onTimeUpdate(current: Double, duration: Double, playing: Boolean, buffering: Boolean) {
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: android.webkit.RenderProcessGoneDetail?
+                        ): Boolean {
                             mainHandler.post {
-                                latestTimeUpdate(current, duration, playing, buffering)
+                                val old = webViewRef
+                                controller.webView = null
+                                webViewRef = null
+                                runCatching {
+                                    old?.stopLoading()
+                                    old?.removeJavascriptInterface("NTBridge")
+                                    old?.destroy()
+                                }
+                                webViewGeneration += 1
                             }
+                            return true
                         }
+                    }
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun onReady(duration: Double) {
+                                mainHandler.post {
+                                    controller.setVolume(latestVolume)
+                                    controller.setPlaybackRate(latestSpeed)
+                                    latestReady(duration)
+                                }
+                            }
 
-                        @JavascriptInterface
-                        fun onQualities(levelsJson: String, currentQuality: String) {
-                            mainHandler.post {
-                                try {
-                                    val arr = JSONArray(levelsJson)
-                                    val list = buildList {
-                                        for (i in 0 until arr.length()) {
-                                            val code = arr.optString(i)
-                                            if (code.isNotBlank()) add(code)
-                                        }
+                            @JavascriptInterface
+                            fun onTimeUpdate(current: Double, duration: Double, playing: Boolean, buffering: Boolean) {
+                                mainHandler.post {
+                                    if (current > 0.5 && current.isFinite()) {
+                                        lastGoodTimeSeconds = current
                                     }
-                                    latestQualities(list, currentQuality)
-                                } catch (_: Throwable) {
+                                    webViewRef?.keepScreenOn = playing
+                                    latestTimeUpdate(current, duration, playing, buffering)
                                 }
                             }
-                        }
 
-                        @JavascriptInterface
-                        fun onRequestReload(resumeSeconds: Double) {
-                            mainHandler.post {
-                                val now = System.currentTimeMillis()
-                                // Guard against rapid reload loops
-                                if (now - lastReloadAtMs < 4000L) return@post
-                                lastReloadAtMs = now
-                                val wv = webViewRef ?: return@post
-                                val vid = (wv.tag as? String).orEmpty()
-                                if (vid.isEmpty()) return@post
-                                val sec = resumeSeconds.toInt().coerceAtLeast(0)
-                                val reloadUrl = if (sec > 1) {
-                                    "https://www.youtube.com/watch?v=$vid&t=${sec}s&autoplay=1"
-                                } else {
-                                    "https://www.youtube.com/watch?v=$vid&autoplay=1"
+                            @JavascriptInterface
+                            fun onQualities(levelsJson: String, currentQuality: String) {
+                                mainHandler.post {
+                                    try {
+                                        val arr = JSONArray(levelsJson)
+                                        val list = buildList {
+                                            for (i in 0 until arr.length()) {
+                                                val code = arr.optString(i)
+                                                if (code.isNotBlank()) add(code)
+                                            }
+                                        }
+                                        latestQualities(list, currentQuality)
+                                    } catch (_: Throwable) {
+                                    }
                                 }
-                                wv.loadUrl(reloadUrl)
                             }
-                        }
 
-                        @JavascriptInterface
-                        fun onError(code: Int) {
-                            mainHandler.post {
-                                latestError(code)
+                            @JavascriptInterface
+                            fun onRequestReload(resumeSeconds: Double) {
+                                mainHandler.post {
+                                    requestSafeReload(resumeSeconds)
+                                }
                             }
-                        }
-                    },
-                    "NTBridge"
-                )
-                controller.webView = this
-                webViewRef = this
-                tag = safeVideoId
-                loadUrl(watchUrl)
+
+                            @JavascriptInterface
+                            fun onError(code: Int) {
+                                mainHandler.post {
+                                    latestError(code)
+                                }
+                            }
+                        },
+                        "NTBridge"
+                    )
+                    controller.webView = this
+                    webViewRef = this
+                    tag = safeVideoId
+                    loadUrl(watchUrl)
+                }
+            },
+            update = { view ->
+                controller.webView = view
+                if (view.tag != safeVideoId && safeVideoId.isNotEmpty()) {
+                    view.tag = safeVideoId
+                    lastGoodTimeSeconds = 0.0
+                    reloadCountInWindow = 0
+                    view.loadUrl(buildWatchUrl(safeVideoId, 0))
+                }
             }
-        },
-        update = { view ->
-            controller.webView = view
-            if (view.tag != safeVideoId && safeVideoId.isNotEmpty()) {
-                view.tag = safeVideoId
-                view.loadUrl(watchUrl)
-            }
-        }
-    )
+        )
+    }
 }
+
+private fun buildWatchUrl(videoId: String, resumeSeconds: Int): String =
+    if (resumeSeconds > 1) {
+        "https://www.youtube.com/watch?v=$videoId&t=${resumeSeconds}s&autoplay=1"
+    } else {
+        "https://www.youtube.com/watch?v=$videoId&autoplay=1"
+    }
 
 /**
  * Same-origin HTML5 <video> hook for m.youtube.com.
@@ -652,6 +722,7 @@ private fun buildVideoHookJs(
   window.__ntSubtitlesEnabled = $initialSubtitlesEnabled;
 
   if (window.__ntHookInstalled) {
+    if (window.__ntEnsureObserver) window.__ntEnsureObserver();
     if (window.__ntApplyVolume) window.__ntApplyVolume(true);
     if (window.__ntApplyRate) window.__ntApplyRate();
     if (window.__ntApplySubtitles) window.__ntApplySubtitles();
@@ -663,6 +734,9 @@ private fun buildVideoHookJs(
   window.__ntTargetQuality = null;
   window.__ntLastGoodTime = 0;
   window.__ntAdPlaying = false;
+  window.__ntStallSince = 0;
+  window.__ntLastStallTime = -1;
+  window.__ntObserverAttached = false;
 
   var boundVideos = new WeakSet();
   var audioNodes = new WeakMap();
@@ -671,12 +745,25 @@ private fun buildVideoHookJs(
   var lastReportedBuffering = null;
   var lastReportedTime = -1;
   var lastQualitiesKey = '';
+  var lastMpVol = -1;
+  var lastMpMuted = null;
+  var lastSkippedAdKey = '';
 
   function ensureAudioCtx() {
     if (!audioCtx) {
       var AC = window.AudioContext || window.webkitAudioContext;
       if (AC) {
-        try { audioCtx = new AC(); } catch (e) { audioCtx = null; }
+        try {
+          audioCtx = new AC();
+          audioCtx.onstatechange = function() {
+            if (audioCtx && audioCtx.state === 'suspended' && !window.__ntUserPaused) {
+              var v = pickMainVideo();
+              if (v && !v.paused && !v.ended) {
+                try { audioCtx.resume().catch(function(){}); } catch (e) {}
+              }
+            }
+          };
+        } catch (e) { audioCtx = null; }
       }
     }
     return audioCtx;
@@ -700,7 +787,7 @@ private fun buildVideoHookJs(
   window.__ntResumeAudioCtx = resumeAudioCtx;
 
   function attachGainNode(v) {
-    if (!v || audioNodes.has(v)) return;
+    if (!v || audioNodes.has(v) || v.readyState < 1) return;
     var ctx = ensureAudioCtx();
     if (!ctx || ctx.state !== 'running') return;
     try {
@@ -749,7 +836,7 @@ private fun buildVideoHookJs(
         '  max-width: 100vw !important; max-height: 100vh !important; z-index: 900 !important; background: #000 !important; margin: 0 !important;',
         '}',
         '.html5-video-container, video {',
-        '  width: 100vw !important; height: 100vh !important; left: 0 !important; top: 0 !important; object-fit: contain !important;',
+        '  width: 100vw !important; height: 100vh !important; left: 0 !important; top: 0 !important; object-fit: contain !important; background: #000 !important;',
         '}',
         '.ytp-chrome-bottom { width: calc(100vw - 24px) !important; left: 12px !important; }',
         'ytm-bottom-sheet-renderer, .bottom-sheet-content, .menu-content, ytm-menu-renderer, tp-yt-paper-dialog, .ytm-dialog-container, .ytp-popup {',
@@ -778,21 +865,23 @@ private fun buildVideoHookJs(
   }
   window.__ntPickMainVideo = pickMainVideo;
 
-  function applyVolumeToVideo(v, tryResumeCtx) {
+  function applyVolumeToVideo(v, forceMp) {
     if (!v || window.__ntAdPlaying) return;
     try {
       var target = (typeof window.__ntTargetVol === 'number') ? window.__ntTargetVol : 1;
       var shouldMute = !!window.__ntTargetMuted || target <= 0.005;
       var desiredVol = shouldMute ? 0 : Math.max(0, Math.min(1, target));
-      if (tryResumeCtx) resumeAudioCtx();
+      if (forceMp) resumeAudioCtx();
       var node = audioNodes.get(v);
       if (node && node.gain && audioCtx) {
-        try {
-          var now = audioCtx.currentTime;
-          node.gain.gain.cancelScheduledValues(now);
-          node.gain.gain.setValueAtTime(desiredVol, now);
-        } catch (e) {}
-        node.gain.gain.value = desiredVol;
+        if (Math.abs(node.gain.gain.value - desiredVol) > 0.004 || forceMp) {
+          try {
+            var now = audioCtx.currentTime;
+            node.gain.gain.cancelScheduledValues(now);
+            node.gain.gain.setValueAtTime(desiredVol, now);
+          } catch (e) {}
+          node.gain.gain.value = desiredVol;
+        }
         if (v.muted !== shouldMute) v.muted = shouldMute;
       } else {
         if (v.muted !== shouldMute) v.muted = shouldMute;
@@ -800,13 +889,18 @@ private fun buildVideoHookJs(
           try { v.volume = desiredVol; } catch (e) {}
         }
       }
-      var mp = getMoviePlayer();
-      if (mp && typeof mp.setVolume === 'function') {
-        try {
-          if (shouldMute && typeof mp.mute === 'function') mp.mute();
-          else if (!shouldMute && typeof mp.unMute === 'function') mp.unMute();
-          mp.setVolume(Math.round(desiredVol * 100));
-        } catch (e) {}
+      var mpVol = Math.round(desiredVol * 100);
+      if (forceMp || mpVol !== lastMpVol || shouldMute !== lastMpMuted) {
+        var mp = getMoviePlayer();
+        if (mp && typeof mp.setVolume === 'function') {
+          try {
+            if (shouldMute && typeof mp.mute === 'function') mp.mute();
+            else if (!shouldMute && typeof mp.unMute === 'function') mp.unMute();
+            mp.setVolume(mpVol);
+            lastMpVol = mpVol;
+            lastMpMuted = shouldMute;
+          } catch (e) {}
+        }
       }
     } catch (e) {}
   }
@@ -866,7 +960,7 @@ private fun buildVideoHookJs(
     try {
       var cur = isFinite(v.currentTime) ? v.currentTime : 0;
       var dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
-      if (cur > 0) window.__ntLastGoodTime = cur;
+      if (cur > 0.2) window.__ntLastGoodTime = cur;
       var playing = (typeof forcePlaying === 'boolean')
         ? forcePlaying
         : (!v.paused && !v.ended);
@@ -875,7 +969,7 @@ private fun buildVideoHookJs(
       var buffering = !v.ended && (v.seeking || (playing && (v.readyState < 3 || playerState === 3)));
       if (playing === lastReportedPlaying &&
         buffering === lastReportedBuffering &&
-        Math.abs(cur - lastReportedTime) < 0.08 &&
+        Math.abs(cur - lastReportedTime) < 0.12 &&
         typeof forcePlaying !== 'boolean') {
         return;
       }
@@ -888,7 +982,7 @@ private fun buildVideoHookJs(
 
   function handleYouTubeAds() {
     var mp = getMoviePlayer();
-    var isAd = !!(mp && (mp.classList.contains('ad-showing') || mp.classList.contains('ad-interrupting')));
+    var hasAdClass = !!(mp && (mp.classList.contains('ad-showing') || mp.classList.contains('ad-interrupting')));
     var skipBtn = document.querySelector(
       '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-slot button, button[id^="skip-button"]'
     );
@@ -899,26 +993,86 @@ private fun buildVideoHookJs(
     if (dismissOverlay) {
       try { dismissOverlay.click(); } catch (e) {}
     }
-    if (isAd) {
-      window.__ntAdPlaying = true;
+    if (hasAdClass) {
       var v = pickMainVideo();
-      if (v) {
+      var hasAdUi = !!document.querySelector(
+        '.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-duration-remaining, .ytp-ad-preview-container, .ytp-ad-text'
+      );
+      var adState = (mp && typeof mp.getAdState === 'function') ? mp.getAdState() : -1;
+      var dur = (v && isFinite(v.duration)) ? v.duration : 0;
+      // Only treat as active ad when duration is short or explicit ad UI/state confirms it,
+      // so we never seek to the end of a long main video during a class-toggle race!
+      var confirmedShortAd = (adState === 1 || hasAdUi) && dur > 0 && dur <= 240;
+      window.__ntAdPlaying = true;
+      if (v && confirmedShortAd) {
         try { v.muted = true; } catch (e) {}
-        try {
-          if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.15) {
-            v.currentTime = v.duration;
-          }
-          if (v.playbackRate < 8) v.playbackRate = 16;
-        } catch (e) {}
+        var adKey = (v.currentSrc || '') + '|' + Math.round(dur);
+        if (adKey !== lastSkippedAdKey && v.readyState >= 2 && v.currentTime < dur - 0.35) {
+          lastSkippedAdKey = adKey;
+          try { v.currentTime = Math.max(0, dur - 0.15); } catch (e) {}
+        }
+        try { if (v.playbackRate < 4) v.playbackRate = 4; } catch (e) {}
       }
       return true;
     }
     if (window.__ntAdPlaying) {
       window.__ntAdPlaying = false;
+      lastSkippedAdKey = '';
+      lastMpVol = -1;
+      lastMpMuted = null;
       window.__ntApplyRate();
       window.__ntApplyVolume(false);
     }
     return false;
+  }
+
+  function requestStreamRecovery(reason) {
+    if (window.__ntUserPaused || window.__ntAdPlaying) return;
+    var v = pickMainVideo();
+    var t = Math.max(
+      (v && isFinite(v.currentTime) && v.currentTime > 0) ? v.currentTime : 0,
+      window.__ntLastGoodTime || 0
+    );
+    if (window.NTBridge && window.NTBridge.onRequestReload) {
+      window.NTBridge.onRequestReload(t);
+    }
+  }
+
+  function checkStallRecovery(v) {
+    if (!v || window.__ntUserPaused || window.__ntAdPlaying || v.ended) {
+      window.__ntStallSince = 0;
+      return;
+    }
+    var cur = isFinite(v.currentTime) ? v.currentTime : 0;
+    if (v.error) {
+      requestStreamRecovery('media_error');
+      return;
+    }
+    var shouldAdvance = !v.paused && v.readyState >= 0;
+    if (!shouldAdvance) {
+      window.__ntStallSince = 0;
+      return;
+    }
+    if (Math.abs(cur - window.__ntLastStallTime) > 0.15) {
+      window.__ntLastStallTime = cur;
+      window.__ntStallSince = 0;
+      return;
+    }
+    var now = Date.now();
+    if (!window.__ntStallSince) {
+      window.__ntStallSince = now;
+      return;
+    }
+    var stalledMs = now - window.__ntStallSince;
+    if (stalledMs > 18000 && v.readyState < 2) {
+      window.__ntStallSince = 0;
+      requestStreamRecovery('stall_timeout');
+    } else if (stalledMs > 8000 && v.readyState < 2) {
+      var mp = getMoviePlayer();
+      if (mp && typeof mp.playVideo === 'function') {
+        try { mp.playVideo(); } catch (e) {}
+      }
+    }
   }
 
   var lastSubtitlesAppliedKey = '';
@@ -926,7 +1080,7 @@ private fun buildVideoHookJs(
     if (!v || boundVideos.has(v)) return;
     boundVideos.add(v);
     lastSubtitlesAppliedKey = '';
-    applyVolumeToVideo(v, false);
+    applyVolumeToVideo(v, true);
     window.__ntApplyRate();
 
     v.addEventListener('loadedmetadata', function() {
@@ -935,7 +1089,7 @@ private fun buildVideoHookJs(
         window.NTBridge.onReady(v.duration);
       }
       attachGainNode(v);
-      applyVolumeToVideo(v, false);
+      applyVolumeToVideo(v, true);
       applySubtitles(true);
       reportQualities();
       sendState(v);
@@ -943,6 +1097,7 @@ private fun buildVideoHookJs(
     v.addEventListener('play', function() {
       if (window.__ntAdPlaying) return;
       window.__ntUserPaused = false;
+      window.__ntStallSince = 0;
       resumeAudioCtx();
       applyVolumeToVideo(v, true);
       sendState(v, true);
@@ -950,11 +1105,21 @@ private fun buildVideoHookJs(
     v.addEventListener('playing', function() {
       if (window.__ntAdPlaying) return;
       window.__ntUserPaused = false;
+      window.__ntStallSince = 0;
       resumeAudioCtx();
       attachGainNode(v);
       applyVolumeToVideo(v, true);
       reportQualities();
       sendState(v, true);
+    });
+    v.addEventListener('error', function() {
+      if (window.__ntAdPlaying) return;
+      setTimeout(function() {
+        var vv = pickMainVideo();
+        if (vv && vv.error && !window.__ntUserPaused) {
+          requestStreamRecovery('error_event');
+        }
+      }, 1500);
     });
     v.addEventListener('pause', function() { sendState(v, false); });
     v.addEventListener('ended', function() { sendState(v, false); });
@@ -1043,6 +1208,7 @@ private fun buildVideoHookJs(
       }
       attachGainNode(main);
       applyVolumeToVideo(main, false);
+      checkStallRecovery(main);
       sendState(main);
     }
     reportQualities();
@@ -1054,32 +1220,64 @@ private fun buildVideoHookJs(
     observerTimer = setTimeout(function() {
       observerTimer = null;
       scanAndSync();
-    }, 250);
+    }, 350);
   });
-  if (document.documentElement) {
+  function ensureObserver() {
+    if (window.__ntObserverAttached || !document.documentElement) return;
+    window.__ntObserverAttached = true;
     observer.observe(document.documentElement, { childList: true, subtree: true });
   }
-  setInterval(scanAndSync, 250);
+  window.__ntEnsureObserver = ensureObserver;
+  ensureObserver();
+  setInterval(scanAndSync, 500);
   scanAndSync();
 })();
 """.trimIndent()
 }
 
-private fun isAdRequest(host: String, path: String): Boolean {
-    if (host.contains("doubleclick.net") ||
+private fun buildAdBlockResponse(host: String, path: String): WebResourceResponse? {
+    val isAdHost = host.contains("doubleclick.net") ||
         host.contains("googlesyndication.com") ||
         host.contains("googleadservices.com") ||
         host.contains("adservice.google.") ||
         host.contains("imasdk.googleapis.com")
-    ) {
-        return true
-    }
-    if (host.contains("youtube.com")) {
-        return path.startsWith("/pagead/") ||
+    val isYouTubeAdApi = host.contains("youtube.com") && (
+        path.startsWith("/youtubei/v1/player/ad_break") ||
+            path.startsWith("/get_midroll_info")
+        )
+    val isYouTubeAdTrack = host.contains("youtube.com") && (
+        path.startsWith("/pagead/") ||
             path.startsWith("/api/stats/ads") ||
-            path.startsWith("/ptracking") ||
-            path.startsWith("/get_midroll_info") ||
-            path.startsWith("/youtubei/v1/player/ad_break")
+            path.startsWith("/ptracking")
+        )
+    if (!isAdHost && !isYouTubeAdApi && !isYouTubeAdTrack) return null
+
+    if (isYouTubeAdApi) {
+        return WebResourceResponse(
+            "application/json",
+            "UTF-8",
+            200,
+            "OK",
+            mapOf("Access-Control-Allow-Origin" to "https://www.youtube.com"),
+            ByteArrayInputStream("{}".toByteArray(Charsets.UTF_8))
+        )
     }
-    return false
+    if (host.contains("imasdk.googleapis.com") || path.endsWith(".js")) {
+        return WebResourceResponse(
+            "application/javascript",
+            "UTF-8",
+            200,
+            "OK",
+            emptyMap(),
+            ByteArrayInputStream(ByteArray(0))
+        )
+    }
+    return WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        204,
+        "No Content",
+        emptyMap(),
+        ByteArrayInputStream(ByteArray(0))
+    )
 }
